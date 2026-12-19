@@ -3,14 +3,30 @@ import type { MapUpdateMsg } from '../protocol.ts';
 
 /**
  * Independent 3D Point-Cloud Radar rendered to an offscreen WebGLRenderTarget
- * and consumed by the cockpit center-console circular radar screen.
+ * and consumed by the cockpit center-console circular radar screen (`LingBot-Map 2.0`).
  *
- * Important Three.js detail:
- * - renderer has pixelRatio > 1 for the main canvas.
- * - When rendering into a WebGLRenderTarget, do NOT call renderer.setViewport(0,0,rtSize,rtSize),
- *   because WebGLRenderer multiplies viewport by pixelRatio, blowing past the RT's physical size.
- * - Instead, rely on setRenderTarget(rt) which automatically binds the RT's own viewport in
- *   physical pixels, then restore previous target & clear color afterwards.
+ * Coordinate Conversion & Mathematical Derivation:
+ * - Backend `map_update` reports points & `pose_map_c2w` in OpenCV world coordinates:
+ *     +X = right, +Y = down, +Z = forward (optical axis).
+ * - Three.js uses right-handed OpenGL world coordinates:
+ *     +X = right, +Y = up, -Z = forward.
+ * - Basis-change similarity matrix B = diag(1, -1, -1, 1) (where det(B_3) = +1, B^{-1} = B):
+ *     p_gl = B_3 * p_cv = (x, -y, -z)
+ *     T_gl = B * T_cv * B^{-1}
+ *   Preserves handedness and maps OpenCV forward (+Z) to Three.js forward (-Z) and OpenCV up (-Y) to Three.js up (+Y).
+ * - Radar overhead camera looks straight down along -Y with explicit non-singular `up = (0, 0, -1)`
+ *   so Three.js forward (-Z) always points UP on the radar screen and right (+X) points RIGHT.
+ * - Custom circular point-sprite GLSL shader projects world point diameter `s` onto the `rtSize`
+ *   offscreen target with perspective attenuation:
+ *     gl_PointSize = clamp(uPointScale / max(-mvPos.z, 0.25), uMinPointPx, uMaxPointPx)
+ *   where `uPointScale ~= s * rtSize / (2 * tan(vFOV / 2))`, and discards fragments outside the
+ *   inscribed circle `|gl_PointCoord - 0.5|^2 > 0.25` with an anti-aliased radial edge.
+ *
+ * Important Three.js RenderTarget detail:
+ * - Main canvas uses `pixelRatio > 1`. When rendering into a `WebGLRenderTarget`, do NOT call
+ *   `renderer.setViewport(0, 0, rtSize, rtSize)`, because Three.js multiplies viewport by
+ *   `pixelRatio` and overflows the RT's physical pixel bounds. Rely on `setRenderTarget(rt)` to
+ *   bind the RT's physical viewport, then restore previous target, scissor state, and clear color.
  */
 export class RadarPass {
   public readonly scene = new THREE.Scene();
@@ -37,6 +53,7 @@ export class RadarPass {
   private readonly playerPosGl = new THREE.Vector3(0, 0, 0);
   private currentDRef = 1.0;
   private currentCollisionRisk = 0.0;
+  private readonly savedClearColor = new THREE.Color();
 
   constructor() {
     this.renderTarget = new THREE.WebGLRenderTarget(this.rtSize, this.rtSize, {
@@ -55,12 +72,50 @@ export class RadarPass {
     this.pointGeometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
     this.pointGeometry.setDrawRange(0, 0);
 
-    const points = new THREE.Points(
-      this.pointGeometry,
-      new THREE.PointsMaterial({ size: 0.12, vertexColors: true, sizeAttenuation: true })
-    );
+    const pointSpriteMat = new THREE.ShaderMaterial({
+      uniforms: {
+        // World diameter ~0.12 projected onto 256px target at vFOV=50 deg: 0.12*256/(2*tan(25 deg)) ~= 32.9
+        uPointScale: { value: 28.0 },
+        uMinPointPx: { value: 2.0 },
+        uMaxPointPx: { value: 5.5 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 color;
+        uniform float uPointScale;
+        uniform float uMinPointPx;
+        uniform float uMaxPointPx;
+        varying vec3 vColor;
+
+        void main() {
+          vColor = color;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          float dist = max(-mvPos.z, 0.25);
+          gl_PointSize = clamp(uPointScale / dist, uMinPointPx, uMaxPointPx);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        varying vec3 vColor;
+
+        void main() {
+          vec2 d = gl_PointCoord - vec2(0.5);
+          float r2 = dot(d, d);
+          if (r2 > 0.25) discard;
+          float alpha = 1.0 - smoothstep(0.12, 0.25, r2);
+          gl_FragColor = vec4(vColor, alpha * 0.92);
+        }
+      `,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      vertexColors: false,
+    });
+
+    const points = new THREE.Points(this.pointGeometry, pointSpriteMat);
     points.frustumCulled = false;
     this.scene.add(points);
+
+    // Wireframe pyramid frustum pointing along Three.js -Z with apex at local origin (0, 0, 0)
 
     const apex = [0, 0, 0];
     const zFar = -0.75;
@@ -187,8 +242,7 @@ export class RadarPass {
 
     const prevTarget = renderer.getRenderTarget();
     const prevScissorTest = renderer.getScissorTest();
-    const prevClearColor = new THREE.Color();
-    renderer.getClearColor(prevClearColor);
+    renderer.getClearColor(this.savedClearColor);
     const prevClearAlpha = renderer.getClearAlpha();
 
     renderer.setRenderTarget(this.renderTarget);
@@ -199,6 +253,6 @@ export class RadarPass {
 
     renderer.setRenderTarget(prevTarget);
     renderer.setScissorTest(prevScissorTest);
-    renderer.setClearColor(prevClearColor, prevClearAlpha);
+    renderer.setClearColor(this.savedClearColor, prevClearAlpha);
   }
 }

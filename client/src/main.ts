@@ -9,6 +9,16 @@ import { BackgroundLightSampler } from './render/light_sampler.ts';
 import { RadarPass } from './render/radar_pass.ts';
 import { HUDController } from './ui/hud.ts';
 
+/**
+ * 4-Pass Hybrid 60 FPS CG Frontend Entrypoint (`client/src/main.ts`):
+ *   Pass 0 (Offscreen): 3D Point-Cloud Radar (`OpenCV -> Three.js` basis transform B = diag(1,-1,-1))
+ *                       rendered into a 256x256 WebGLRenderTarget with circular point-sprite GLSL.
+ *   Pass 1: Fullscreen neural video quad + fragment-shader Homography (H = K * DeltaR * K^-1) + 5-tap AMD CAS.
+ *   Pass 2: Camera-space 3D mech cockpit (`clearDepth()`, Blinn-Phong + Hemisphere + Fresnel + built-in fill,
+ *           instant control stick / heavy chassis lag, and embedded center-console radar screen).
+ *   Pass 3: Non-blocking DOM HUD telemetry & runtime controls.
+ */
+
 const queryWs = new URLSearchParams(window.location.search).get('ws');
 const envWs = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WS_URL;
 const defaultWsUrl = queryWs || envWs || 'ws://127.0.0.1:30000/v1/realtime_video/generate';

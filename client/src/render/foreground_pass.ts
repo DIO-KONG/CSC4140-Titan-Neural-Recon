@@ -4,11 +4,27 @@ import type { BackgroundLightSampler } from './light_sampler.ts';
 /**
  * Camera-Space 3D Mech Cockpit Foreground Pass (`vFOV = 58.7 deg`).
  *
- * - Control stick & attitude indicator react immediately to player input;
- *   cockpit chassis follows with slower hydraulic damping to mask 1.0-1.5s world-model latency.
- * - Center-console square/circular radar screen samples RadarPass WebGLRenderTarget texture.
+ * CG Architecture & Mathematical Rationale:
+ * - Rendered strictly in camera-local space after clearing only the depth buffer
+ *   (`renderer.clearDepth()`), cleanly bypassing `LingBot-World`'s lack of per-frame
+ *   Z-buffer and Action-Geometry Slip.
+ * - Armored left/right A-pillars, upper visor brow, and lower console frame the outer
+ *   edges of the viewport, naturally masking rotational Homography edge artifacts while
+ *   keeping the central 75%+ play window unobstructed.
+ * - Custom GLSL Surface Shader implements:
+ *     1. Coupled hemisphere ambient irradiance (`mix(uGroundColor, uSkyColor, N.y * 0.5 + 0.5)`),
+ *     2. Built-in cockpit interior fill light (`uFillColor * uFillIntensity`) as a dark-scene fallback,
+ *     3. Key-light Lambert diffuse + Blinn-Phong specular highlight (`H = normalize(L + V)`),
+ *     4. Schlick-approximated Fresnel rim glow (`F0 + (1 - F0) * (1 - max(N·V, 0))^4`)
+ *        modulated by `uCollisionRisk`.
+ * - Two-timescale diegetic latency masking:
+ *     * Control stick (`k = 22 s^-1`, tau ~= 45 ms) & attitude indicator (`k = 18 s^-1`) react
+ *       immediately to player input;
+ *     * Heavy mech chassis (`k = 4.2 s^-1`, tau ~= 240 ms) follows with hydraulic lag to mask
+ *       1.0–1.5 s causal world-model round-trip latency.
  * - Three.js camera space: +X right, +Y up, -Z forward.
- *   Pitching stick forward (-Z) => negative rotation.x; tilting right (+X) => negative rotation.z.
+ *     Pitching stick forward (-Z) => negative rotation.x; tilting right (+X) => negative rotation.z.
+ * - Center-console circular/fan radar screen samples `RadarPass`'s offscreen `WebGLRenderTarget`.
  */
 export class CockpitForegroundPass {
   public readonly scene = new THREE.Scene();
@@ -26,6 +42,8 @@ export class CockpitForegroundPass {
 
   private swayPos = new THREE.Vector3();
   private swayRot = new THREE.Vector3();
+  private readonly tmpChassisPos = new THREE.Vector3();
+  private readonly tmpChassisRot = new THREE.Vector3();
   private stickTilt = new THREE.Vector2();
   private attitudeYaw = 0;
   private attitudePitch = 0;
@@ -150,9 +168,9 @@ export class CockpitForegroundPass {
           float r = length(centered) * 2.0;
           if (r > 0.98) discard;
 
-          // Forward-up fan wedge (top of screen)
+          // Forward-up fan wedge (top of screen); keep edge0 < edge1 per GLSL ES spec
           float ang = atan(centered.x, centered.y);
-          float wedge = smoothstep(1.15, 0.85, abs(ang));
+          float wedge = 1.0 - smoothstep(0.85, 1.15, abs(ang));
 
           vec3 base = vec3(0.02, 0.06, 0.09);
           vec3 col = base;
@@ -325,20 +343,20 @@ export class CockpitForegroundPass {
     this.bobPhase += dt * (2.2 + moveMag * 7.2);
 
     // Heavy chassis: slow damping (lags behind instant control stick)
-    const chassisTargetPos = new THREE.Vector3(
+    this.tmpChassisPos.set(
       -params.motion.strafe * 0.018 + Math.sin(this.bobPhase * 0.5) * 0.003 * moveMag,
       Math.abs(Math.cos(this.bobPhase)) * -0.010 * moveMag - 0.002 * Math.sin(params.timeSec * 1.8),
       params.motion.forward * 0.010
     );
-    const chassisTargetRot = new THREE.Vector3(
+    this.tmpChassisRot.set(
       THREE.MathUtils.clamp(-params.motion.dpitch * 0.028, -0.03, 0.03),
       THREE.MathUtils.clamp(-params.motion.dyaw * 0.036, -0.04, 0.04),
       -params.motion.strafe * 0.020
     );
 
     const chassisAlpha = 1.0 - Math.exp(-4.2 * dt);
-    this.swayPos.lerp(chassisTargetPos, chassisAlpha);
-    this.swayRot.lerp(chassisTargetRot, chassisAlpha);
+    this.swayPos.lerp(this.tmpChassisPos, chassisAlpha);
+    this.swayRot.lerp(this.tmpChassisRot, chassisAlpha);
 
     this.root.position.copy(this.swayPos);
     this.root.rotation.set(this.swayRot.x, this.swayRot.y, this.swayRot.z);
