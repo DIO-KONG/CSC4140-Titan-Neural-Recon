@@ -1,0 +1,292 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[top=0.68in, bottom=0.72in, left=0.62in, right=0.62in, columnsep=0.22in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+
+\definecolor{accent}{RGB}{14, 116, 144}
+\definecolor{slate}{RGB}{51, 65, 85}
+\definecolor{mutedbg}{RGB}{241, 245, 249}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  citecolor=accent,
+  urlcolor=accent
+}
+
+\captionsetup{
+  font=small,
+  labelfont=bf,
+  skip=4pt,
+  justification=raggedright,
+  singlelinecheck=false
+}
+
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{1em}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{9pt plus 2pt minus 2pt}
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+
+\makeatletter
+\renewcommand{\section}{\@startsection{section}{1}{\z@}{-1.8ex plus -0.5ex minus -.2ex}{0.8ex plus .2ex}{\normalfont\large\bfseries\color{accent}}}
+\renewcommand{\subsection}{\@startsection{subsection}{2}{\z@}{-1.4ex plus -0.4ex minus -.2ex}{0.5ex plus .2ex}{\normalfont\normalsize\bfseries\color{slate}}}
+\makeatother
+
+\title{\vspace{-2.0em}\LARGE\bfseries Titan Neural Recon: A Hybrid 60\,FPS Computer Graphics and Streaming 3D World-Model Game System\vspace{-0.4em}}
+\author{
+  \small Wenhao (Member A: Systems \& 3D Recon) \quad\textbullet\quad Member B (60\,FPS WebGL2 Frontend)\\
+  \small Member C (Gameplay, Assets \& Evaluation)\\[2pt]
+  \footnotesize CSC4140 Computer Graphics Final Project \quad $\cdot$ \quad Powered by \texttt{LingBot-World 2.0} \& \texttt{LingBot-Map 2.0}
+}
+\date{\vspace{-1.9em}}
+
+\begin{document}
+
+\twocolumn[{
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+\vspace{-0.4em}
+\noindent
+Real-time causal video world models such as \texttt{LingBot-World 2.0} synthesize photorealistic interactive environments directly from RGB pixels and $SE(3)$ camera trajectories, yet expose neither triangle meshes nor per-frame depth buffers and exhibit $1.0\text{--}1.5\,\text{s}$ control-to-pixel latency at $16\text{--}20\,\text{FPS}$ ($832{\times}464$). Naively embedding world-space 3D props onto neural pixels induces severe visual sliding due to action-geometry mismatch, while $4\times$ optical-flow frame interpolation compounds interactive latency. We present \textbf{Titan Neural Recon}, a closed-loop, playable real-time hybrid generative game reconciling cloud neural video synthesis with classical 60\,FPS rasterization through four principled coupling channels: (1)~explicit $SE(3)$ camera kinematics shared between client and cloud, (2)~per-fragment rotational homography latency hiding ($H = K \Delta R K^{-1}$) paired with 5-tap AMD FidelityFX Contrast-Adaptive Sharpening (CAS), (3)~a depth-isolated camera-space 3D \emph{Titanfall~2} mech cockpit rendered with real-time $16{\times}9$ background light-color coupling, PMREM image-based lighting, and two-timescale hydraulic lag, and (4)~colocated \texttt{LingBot-Map 2.0} streaming 3D reconstruction projected onto an offscreen WebGL2 point-cloud cockpit radar via right-handed basis transformation $B=\mathrm{diag}(1,-1,-1)$. On a single Google Colab G4 (RTX PRO 6000, 96\,GB VRAM) streaming over Cloudflare Named Tunnel, our system achieves $18.19\text{--}20.38\,\text{FPS}$ steady-state neural synthesis ($0.834\,\text{s/chunk}$, $3.20\times$ over the paper baseline), $6.17\text{--}14.82\,\text{Mbps}$ streaming throughput ($17.8\times$ over SSH relay), $847\text{--}862\,\text{ms}$ bounded-FOV 3D reconstruction updates, and a non-blocking $60{+}\,\text{FPS}$ WebGL2 client backed by five Blender Cycles metric-depth sectors and a config-driven closed-loop game engine.
+\end{abstract}
+\vspace{0.3em}
+\begin{center}
+  \includegraphics[width=0.84\textwidth]{figures/fig_visual_showcase.jpg}
+  \captionsetup{hypcap=false}
+  \captionof{figure}{\textbf{Live 60\,FPS WebGL2 hybrid rendering across our four CG coupling channels.} (a)~BT-7274 Vanguard Draco \texttt{.glb} cockpit over a Blender Cycles calibrated sector with hybrid PBR lighting and recessed 3D point-cloud radar. (b)~IMC Heavy canopy in a nocturnal depot with pure background-coupled lighting and native \emph{Titanfall~2} holographic monitor grids. (c)~Real-time 5-tap AMD FidelityFX CAS split-screen comparison (raw bilinear left vs.\ CAS right) with the collapsible \texttt{[H]} engineering telemetry drawer. (d)~Synchronized soft-collision interior crimson bounce lighting (\texttt{RISK 0.85}), red status LEDs, and expanding tactical sonar pulse ring mirrored inside the cockpit radar.}
+  \label{fig:teaser}
+\end{center}
+\vspace{0.45em}
+\end{@twocolumnfalse}
+}]
+
+\section{Introduction \& Motivation}
+Interactive real-time video world models have crossed the $16\,\text{FPS}$ threshold on single-GPU datacenter hardware, enabling open-ended photorealistic exploration conditioned solely on a first frame, text prompts, and camera motion. However, integrating a causal diffusion world model into a real-time computer graphics (CG) game exposes a fundamental structural divide: \emph{neural video generators output only 2D RGB frames with no explicit scene graph, triangle mesh, surface normal, or per-pixel Z-buffer.}
+
+Empirical profiling on our target engine (\texttt{lingbot-world-v2-1.3b-causal-fast}, $832{\times}464$) reveals three hard physical boundaries that dictate system design:
+\begin{enumerate}
+  \item \textbf{Control-to-pixel latency}: Even when generating at $19.18\,\text{FPS}$ ($834\,\text{ms/chunk}$), causal chunk buffering yields a measured median \texttt{key\,$\to$\,pixel} latency of $1437\,\text{ms}$ (visible onset $1537\,\text{ms}$, $n{=}48$).
+  \item \textbf{Action-Geometry Slip}: Aligning colocated \texttt{LingBot-Map 2.0} visual odometry against commanded $SE(3)$ trajectories via $\mathrm{Sim}(3)$ Umeyama alignment exposes an average trajectory error (ATE) of $0.7421$ over a $5.9043$ commanded path---\textbf{12.6\% slip}. Consequently, placing world-space 3D props onto the neural ground plane causes severe floating and sliding.
+  \item \textbf{Spatial \& temporal rate gap}: Native $832{\times}464$ output at $16\text{--}20\,\text{FPS}$ falls short of a $1080\text{p}/60\,\text{FPS}$ interactive display, yet inserting $4\times$ optical-flow frame interpolation (e.g., RIFE) adds $60\text{--}120\,\text{ms}$ of future-frame lookahead latency while distorting HUD overlays.
+\end{enumerate}
+
+Rather than fighting these physical constraints with fragile world-space alignment hacks, we embrace them via a \textbf{mech-cockpit hybrid rendering architecture} inspired by \emph{Titanfall~2}. All conventional 3D rasterization is strictly isolated to camera-local space (zero depth/slip mismatch with the neural background), while four mathematically principled coupling channels bridge neural pixels and 3D graphics: explicit $SE(3)$ kinematics, per-fragment rotational homography latency hiding, real-time $16{\times}9$ background lighting coupling, and colocated streaming 3D point-cloud reconstruction for collision, exploration, and cockpit radar rendering.
+
+\section{System Architecture}
+Figure~\ref{fig:arch} summarizes our Hybrid Pathway A+B cloud-edge architecture, strictly decoupled by our MessagePack wire contract (\texttt{docs/protocol.md} v0.2).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_architecture.pdf}
+  \caption{\textbf{Hybrid Pathway A+B cloud-edge architecture.} Cloud inference (\texttt{LingBot-World 2.0} + colocated \texttt{LingBot-Map 2.0} Option~A + \texttt{GameLoopManager}) streams asynchronously over a Cloudflare Named Tunnel to a non-blocking 60\,FPS WebGL2/Three.js 4-pass CG frontend.}
+  \label{fig:arch}
+\end{figure*}
+
+\subsection{Cloud Inference Node \& Zero-Tail Fastpath}
+Both neural models co-reside on a single Google Colab G4 node (\texttt{NVIDIA RTX PRO 6000 Blackwell}, $96\,\text{GB}$ VRAM, \texttt{sm\_120}):
+\begin{itemize}
+  \item \textbf{World Engine}: \texttt{lingbot-world-v2-realtime} executes FP8 rowwise quantized 1.3B causal DiT with SageAttention~2.2 and persistent \texttt{TorchInductor} cache ($580\,\text{MB}$ tar restored in $1.9\,\text{s}$). To eliminate a $38\text{--}81\,\text{s}$ upstream stall when encoding zero-padded frame tails during dynamic prompts or level resets, we implemented a causal zero-tail VAE fastpath (\texttt{prefix\_iters=20}) that cuts re-encoding to $2669.1\,\text{ms}$ at \texttt{bf16} ULP accuracy ($\text{mean\_diff}=1.20{\times}10^{-4}$).
+  \item \textbf{Colocated 3D Reconstruction}: \texttt{LingBot-Map 2.0} (\texttt{512$\times$288}, BF16 + FlashInfer, pre-warmed at server boot in $1.26\,\text{s}$) consumes sampled keyframes asynchronously without blocking video chunks, adding $+10.47\,\text{GB}$ VRAM (total peak $21.1\text{--}23.1\,\text{GB}$ PyTorch active, $38.5\,\text{GiB}$ \texttt{nvidia-smi}, leaving ${>}55\,\text{GiB}$ headroom).
+  \item \textbf{Priority Wire Multiplexing}: \texttt{server/ws\_server.py} isolates three bounded \texttt{asyncio} queues (\texttt{map\_q > frame\_q > game\_q}, gating \texttt{game\_q} after the first frame so TTFF is unaffected) over Cloudflare Named Tunnel (\texttt{wss://colab.diokong.com}). Replacing Colab's Jupyter SSH relay ($0.14\text{--}0.38\,\text{Mbps}$, 1-slot HTTP~429 cap) with \texttt{cloudflared} raised sustained throughput $17.8\times$ to $6.17\text{--}14.82\,\text{Mbps}$.
+\end{itemize}
+
+\subsection{Asynchronous Producer--Consumer Pacing}
+Cloud video arrives in $16$-frame bursts every ${\sim}800\,\text{ms}$. Our client \texttt{AsyncFramePacer} (\texttt{client/src/core/ring\_buffer.ts}) decouples WebSocket reception from the 60\,Hz \texttt{requestAnimationFrame} loop via a serialized \texttt{createImageBitmap} promise chain tagged with a monotonic \texttt{epoch} counter (preventing stale bitmaps from leaking across $<1\,\text{s}$ hot resets). Queue depth is bounded to $4$ frames (${\le}250\,\text{ms}$ at $16\,\text{Hz}$), with adaptive $0.82\times$ interval pacing when backlog reaches capacity and safe \texttt{ImageBitmap.close()} disposal strictly after GPU texture binding.
+
+\section{Computer Graphics Integration}
+Every CG subsystem is implemented in modular TypeScript and custom GLSL ES shaders (\texttt{client/src/}) verified by automated \texttt{Vitest} unit tests.
+
+\subsection{Explicit \texorpdfstring{$SE(3)$}{SE(3)} Kinematics \& Coordinate Frames}
+Backend control and 3D reconstruction adopt the right-handed OpenCV frame ($+X$ right, $+Y$ down, $+Z$ forward). Camera-to-world orientation parameterized by yaw $\psi$ and pitch $\theta \in [-0.8, 0.8]$ is $R_{\text{c2w}}(\psi,\theta) = R_y(\psi)R_x(\theta)$:
+{\small\begin{equation}
+  \setlength{\arraycolsep}{3pt}
+  R_{\text{c2w}} =
+  \begin{bmatrix}
+    \cos\psi & \sin\psi\sin\theta & \sin\psi\cos\theta \\
+    0 & \cos\theta & -\sin\theta \\
+    -\sin\psi & \cos\psi\sin\theta & \cos\psi\cos\theta
+  \end{bmatrix}.
+\end{equation}}
+To match server constraints without control snapback, \texttt{CameraSE3Controller} enforces $|\dot{\psi}|,|\dot{\theta}| \le \pi/4\,\text{rad/s}$ ($45^\circ/\text{s}$), extrapolates $4$ future latents at $\Delta t_k = (k{+}1)\cdot 0.25\,\text{s}$, and applies exponential decay ($\tau{=}55\,\text{ms}$, cap $0.22\,\text{rad}$) to unconsumed mouse backlog so fast swipes never produce post-release drift.
+
+OpenCV world coordinates map into Three.js right-handed OpenGL space ($+X$ right, $+Y$ up, $-Z$ forward) via the involutive similarity transform $B = \mathrm{diag}(1, -1, -1, 1)$ ($\det B_3 = +1$, $B^{-1}=B$):
+\begin{equation}
+  \mathbf{p}_{\text{gl}} = B_3 \mathbf{p}_{\text{cv}} = (x,-y,-z)^\top, \qquad
+  T_{\text{gl}} = B\,T_{\text{cv}}\,B^{-1}.
+\end{equation}
+
+\subsection{Pass 1: Per-Fragment Homography \& 5-Tap CAS}
+To collapse subjective head-turn latency from ${\sim}1.5\,\text{s}$ to ${<}16.7\,\text{ms}$, we track the acknowledged pose $R_{\text{ack}}$ of the currently displayed frame (matched via \texttt{ack\_event\_id}) and compute the bounded residual rotation $\Delta R = R_{\text{ack}}^\top R_{\text{local}}$ (clamped to $\pm 16^\circ$ yaw, $\pm 11^\circ$ pitch). With normalized pinhole intrinsics $K$ matching $832{\times}464$ at $\text{hFOV}=90^\circ$ ($f_x=0.5$, $f_y=0.5\cdot\text{aspect}_{\text{tex}}$) and cover-fit viewport scaling, each fragment reconstructs its local camera ray $\mathbf{d}_{\text{local}}$ and projects into the source neural frame:
+{\small\begin{equation}
+  \mathbf{d}_{\text{ack}} = \Delta R\,\mathbf{d}_{\text{local}}, \quad
+  \begin{bmatrix} u_{\text{src}} \\ v_{\text{src}} \end{bmatrix} =
+  \begin{bmatrix} f_x\, d_{\text{ack},x} / d_{\text{ack},z} + 0.5 \\ f_y\, d_{\text{ack},y} / d_{\text{ack},z} + 0.5 \end{bmatrix}.
+\end{equation}}
+Evaluating $H = K \Delta R K^{-1}$ per-fragment avoids the diagonal interpolation fold produced by vertex-only warping on a two-triangle quad.
+
+To counter soft upscaling from $832{\times}464$ without GPU-heavy neural super-resolution, Pass~1 integrates a 5-tap \textbf{AMD FidelityFX Contrast-Adaptive Sharpening (CAS)} kernel in the same fragment shader. Using local min/max luminance envelopes $(\mathbf{m}, \mathbf{M})$ over the 4-connected neighborhood, adaptive weights $\mathbf{w} = -\sqrt{\mathrm{clamp}(\min(\mathbf{m}, 1{-}\mathbf{M})/\mathbf{M})}\,/\,\mathrm{mix}(8,5,s)$ sharpen crisp edges while suppressing ringing on flat skies, toggleable live in \texttt{ON / SPLIT / OFF} modes (Fig.~\ref{fig:teaser}c).
+
+\subsection{Pass 2: Depth-Isolated PBR Cockpit \& Light Coupling}
+After \texttt{renderer.clearDepth()}, Pass~2 renders camera-local 3D mech cockpits decompiled from authentic \emph{Titanfall~2} engineering geometry (\texttt{pov\_titan\_medium\_cockpit.mdl} v53, reconstructed with Poly Haven CC0 smooth metallic PBR maps, native decoded holographic monitor grids, and Draco compression):
+\begin{itemize}
+  \item \textbf{Vanguard (BT-7274)}: $0.427\,\text{MiB}$, $15{,}102$ triangles, open panoramic visibility (${\sim}76\%$ clear viewport).
+  \item \textbf{IMC Heavy Canopy}: $0.444\,\text{MiB}$, $15{,}133$ triangles, reinforced armored A-pillars and upper visor brow (${\sim}68\%$ clear viewport) that naturally frame homography edge margins.
+\end{itemize}
+
+Three coupled CG techniques ground the 3D cockpit inside the 2D neural video:
+\begin{enumerate}
+  \item \textbf{$16{\times}9$ Real-Time Background Light Coupling}: Every 4th frame, \texttt{BackgroundLightSampler} downsamples the decoded \texttt{ImageBitmap} to $16{\times}9$ pixels (${<}0.2\,\text{ms}$ CPU), extracting upper-hemisphere sky tint, lower-hemisphere ground bounce, and intensity-weighted dominant key-light direction $\mathbf{L}_{\text{key}}$ smoothed via EMA ($\alpha{=}0.16$). These drive a Three.js \texttt{HemisphereLight}, \texttt{DirectionalLight}, and \texttt{PMREMGenerator} \texttt{RoomEnvironment} IBL rig across three live toggleable ablation modes (\texttt{HYBRID}, \texttt{COUPLED}, \texttt{BUILTIN}; compare Fig.~\ref{fig:teaser}a--b).
+  \item \textbf{Two-Timescale Diegetic Latency Masking}: To psychophysically absorb causal chunk delay, right-hand \texttt{Joystick\_Pivot} ($k{=}22\,\text{s}^{-1}$, $\tau{\approx}45\,\text{ms}$) and left-hand \texttt{Throttle\_Pivot} ($k{=}18\,\text{s}^{-1}$) respond instantaneously to pilot input, whereas the heavy mech chassis follows with damped hydraulic inertia ($k{=}4.2\,\text{s}^{-1}$, $\tau{\approx}240\,\text{ms}$).
+  \item \textbf{Physical Alert Bounce}: Collision risk $r \in [0,1]$ drives an interior crimson \texttt{PointLight}, pulsing status LED emissives, red vignette, and reticle tint (Fig.~\ref{fig:teaser}d).
+\end{enumerate}
+
+\subsection{Pass 0: Bounded-FOV 3D Reconstruction \& Cockpit Radar}
+Early global incremental point clouds suffered two failure modes on live cloud rollouts: queue lag locked points inside the initial $\pm 45^\circ$ FOV, and dense near-ground points exhausted the $2000$-point wire budget while omitting upper foliage and distant structures. Our \textbf{Option~A Egocentric Bounded-FOV Sliding Window} (\texttt{server/recon\_3d.py}) resolves both via: (1)~dropping stale pending keyframes so \texttt{LingBot-Map 2.0} always processes the latest camera view, (2)~retaining a $4$-step sliding window culled to radius $4.0\,d_{\text{ref}}$ and frustum margin $\pm 15^\circ$, (3)~multi-view voxel consensus ($\text{hit}{\ge}2$, $\text{conf}{\ge}1.5$) for robust torso-band collision checks while including $\text{hit}{=}1$ current-frame points for zero blind spots during rapid turns, and (4)~spherical $(\text{az}{\times}\text{el})$ stratified snapshot sampling.
+
+On the client, Pass~0 converts \texttt{points\_xyz} and \texttt{pose\_map\_c2w} via $B{=}\mathrm{diag}(1,-1,-1)$, rendering perspective-attenuated circular point sprites ($\text{discard if } \|\mathbf{p}_{\text{coord}}{-}0.5\|^2 > 0.25$) and a wireframe camera frustum into an offscreen $256{\times}256$ \texttt{WebGLRenderTarget}. This render target binds directly onto the cockpit GLB's recessed \texttt{Radar\_Screen\_Mount} mesh via a custom tactical radar shader with range rings and synchronized sonar pulse waves (Fig.~\ref{fig:teaser}d).
+
+\section{Closed-Loop Gameplay \& Calibrated Assets}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_cycles_levels.png}
+  \caption{\textbf{Five Blender 4.2 Cycles calibrated $16{:}9$ sector seeds ($832{\times}464$, $\text{hFOV}{=}90^\circ$, $\text{roll}{=}0^\circ$, $\text{cam\_z}{=}2.0\,\text{m}$).} Each sector pairs an AgX OptiX photorealistic PNG with exact OpenEXR-extracted \texttt{float16} metric Z-depth (\texttt{*\_depth.npy}) and a declarative YAML gameplay config, all passing automated validation (\texttt{validate\_first\_frame.py}) with zero warnings.}
+  \label{fig:levels}
+\end{figure*}
+
+To anchor \texttt{LingBot-Map 2.0} with distortion-free pinhole geometry and true metric depth, we built a portable Blender 4.2.23 Cycles RTX GPU pipeline using Poly Haven CC0 photogrammetry assets, producing five distinct $832{\times}464$ ($\text{hFOV}{=}90^\circ$) sectors (Fig.~\ref{fig:levels}): \emph{Dusk Canyon Ruins} ($Z_{p50}{=}8.46\,\text{m}$), \emph{IMC Industrial Corridor} ($5.07\,\text{m}$, tight collision testbed), \emph{Frontier Outpost} ($8.07\,\text{m}$), \emph{Overgrown Atrium} ($7.60\,\text{m}$), and \emph{Night Neon Depot} ($7.23\,\text{m}$, high-contrast lighting testbed).
+
+A config-driven, thread-safe \texttt{GameLoopManager} (\texttt{server/game\_loop.py}) drives the complete playable loop from each level's YAML:
+\begin{itemize}
+  \item \textbf{Objective \& Spatial-Novelty Pulse Scan}: Pressing \texttt{[SPACE]} emits a synchronized screen/radar sonar wave and sends \texttt{composite\_input} (\texttt{ability="radar\_pulse"}). When off cooldown ($3.0\,\text{s}$) and sufficiently displaced from prior scan positions, the server locks a sector beacon ($+400\,\text{PTS}$) and automatically injects atmospheric \texttt{stage\_prompts} into \texttt{LingBot-World} to dynamically evolve lighting and weather.
+  \item \textbf{Soft-Collision Shield Feedback}: Rather than hard-freezing camera motion (which fights neural drift), sustained \texttt{collision\_risk} exceeding the level threshold deducts Titan shield energy with a $1.2\,\text{s}$ damage cooldown and triggers cockpit crimson lighting and audio-visual HUD alerts.
+  \item \textbf{Victory / Defeat \& $<1\,\text{s}$ Hot Reset}: Capturing all $3$ beacons triggers a Mission Complete settlement modal with an optional \texttt{FREE ROAM} continuation, while shield depletion or timer expiry offers instant \texttt{[R]} hot reset ($349.5\text{--}639.8\,\text{ms}$ on G4).
+\end{itemize}
+
+\begin{figure*}[t!]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig_codec_intro_ablation.pdf}
+  \caption{\textbf{Controlled G4 A/B ablations parsed directly from \texttt{benchmarks/ablation\_*.json}.} (a)~WebP q88 optimizes effective FPS while JPEG q88 offers $5.8\times$ faster CPU encoding. (b)~Disabling the $1.0\,\text{s}$ intro calibration sweep under an idle player collapses metric scale $d_{\text{ref}}$ by $42.7\%$ and eliminates $72.9\%$ of multi-view consensus points.}
+  \label{fig:ablation}
+\end{figure*}
+
+\section{Quantitative Profiling \& Ablations}
+All measurements below are verbatim outputs from our real Colab G4 logs in \texttt{benchmarks/} (zero extrapolated values).
+
+\subsection{Throughput, Latency \& Transport Baseline}
+Table~\ref{tab:baseline} compares our Colab G4 deployment against upstream single-GPU baselines. On steady-state \texttt{lingbot bench}, our FP8+SageAttention2 pipeline reaches \textbf{19.18\,FPS} ($p_{50}{=}834.0\,\text{ms/chunk}$, $p_{99}{-}p_{50}{=}5.9\,\text{ms}$), outperforming the original paper code ($6.0\,\text{FPS}$) by $\mathbf{3.20\times}$ and exceeding the $16\,\text{FPS}$ real-time target by $+19.4\%$. During a 120\,s continuous stress test ($154$ chunks, $2332$ frames, $7$ rollouts, $48$ inputs), the engine sustained $19.1\,\text{FPS}$ with \texttt{underruns=0}, \texttt{dropped\_chunks=0}, and \texttt{lost\_inputs=0}. End-to-end streaming over Cloudflare Named Tunnel sustained $20.29\,\text{FPS}$ ($6.77\,\text{Mbps}$, WebP q72) with video-only warm TTFF $1.67\,\text{s}$, and $18.19\text{--}18.36\,\text{FPS}$ ($1.83\text{--}1.93\,\text{s}$ TTFF) with colocated \texttt{LingBot-Map 2.0} enabled.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Measured single-GPU throughput \& transport comparison.} All rows are real logged runs (\texttt{benchmarks/phase0\_accessibility\_report.md}, \texttt{g4\_ws\_e2e.json}, \texttt{g4\_optionA\_default.json}).}
+\label{tab:baseline}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Engine / Pipeline Configuration} & \textbf{s/chunk} & \textbf{FPS} & \textbf{Speedup} & \textbf{BW (Mbps)} \\
+\midrule
+Original Paper Code (1$\times$ RTX 5090) & 2.68 & 6.00 & $1.00\times$ & --- \\
+SGLang Diffusion (1$\times$ RTX 5090) & 2.48 & 6.45 & $1.08\times$ & --- \\
+NVIDIA FlashDreams (1$\times$ RTX 5090) & 1.85 & 8.65 & $1.44\times$ & --- \\
+\texttt{lingbot-world-v2-rt} (1$\times$ RTX 5090) & 0.98 & 16.10 & $2.68\times$ & --- \\
+\midrule
+\textbf{Ours: G4 Bench} (RTX PRO 6000) & \textbf{0.834} & \textbf{19.18} & $\mathbf{3.20\times}$ & local \\
+Ours: G4 + SSH Relay (\texttt{colab ssh -L}) & --- & ${\sim}1.2$ & --- & 0.14--0.38 \\
+Ours: G4 + Cloudflare (Video, WebP q72) & 0.782 & \textbf{20.29} & $3.38\times$ & 6.77 \\
+Ours: G4 + Map2 Option~A (WebP q88) & \textbf{0.781} & \textbf{18.19} & $3.03\times$ & 11.8--14.8 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Three Controlled G4 A/B Ablation Studies}
+Figure~\ref{fig:ablation} and Table~\ref{tab:optionA} present our real-hardware A/B ablations on Colab G4:
+\begin{enumerate}
+  \item \textbf{Streaming Codec Pareto Trade-off} (Fig.~\ref{fig:ablation}a, $96$ frames): \textbf{WebP q88} achieves the highest sustained throughput ($20.38\,\text{FPS}$, $10.09\,\text{ms}$ encode, $14.82\,\text{Mbps}$). Increasing to WebP q95 inflates CPU encode time by $+40.1\%$ ($14.14\,\text{ms}$) and bandwidth to $19.94\,\text{Mbps}$ while dropping FPS to $19.38$. \textbf{JPEG q88} minimizes CPU encode cost ($1.74\,\text{ms}$, $10.66\,\text{Mbps}$, $19.13\,\text{FPS}$), making it ideal for bandwidth-constrained relays.
+  \item \textbf{1.0\,s Intro Calibration Sweep} (Fig.~\ref{fig:ablation}b, idle player, $96$ frames): Because \texttt{LingBot-Map 2.0} calibrates scale $d_{\text{ref}}$ across the initial $8$ frames, a stationary player produces near-zero parallax ($\|\Delta\mathbf{t}\|{=}0.012$), causing a \textbf{42.7\% scale collapse} ($d_{\text{ref}}: 0.1995 \to 0.1143$), a \textbf{72.9\% drop in consensus points} ($2450 \to 663$), and complete obstacle loss ($d_{\text{obs}} \to 8.0$). Our deterministic $1.0\,\text{s}$ scripted micro-sweep restores $\mathbf{3.70\times}$ consensus points and $\mathbf{3.31\times}$ voxels before handing control to the player.
+  \item \textbf{Raw First-Frame Anchoring} (\texttt{full\_suite}, $192$ frames): Feeding the uncompressed original \texttt{first\_frame} as Frame~0 of \texttt{LingBot-Map 2.0} instead of the neural-decoded frame raises final multi-view consensus points by \textbf{+13.46\%} ($2683 \to 3044$) and total voxels by $+6.12\%$ ($5818 \to 6174$) at virtually zero cost ($+0.10\,\text{GB}$ VRAM, $1419.5\,\text{ms}$ vs.\ $1422.1\,\text{ms}$ recon $p_{50}$).
+\end{enumerate}
+
+\begin{figure*}[t!]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig_optionA_validation.pdf}
+  \caption{\textbf{Option~A streaming reconstruction \& obstacle clearance validation} (parsed from \texttt{g4\_optionA\_full\_suite\_map.csv}, \texttt{g4\_v2\_full\_suite\_map.csv}, and \texttt{g4\_lingbot\_map2\_probe.json}). (a)~Steady-state update latency drops to $847\text{--}862\,\text{ms}$ across 6 updates. (b)~24-keyframe colocated \texttt{LingBot-Map 2.0} obstacle distance trajectory relative to our soft-warning ($0.32\,d_{\text{ref}}$) and critical ($0.14\,d_{\text{ref}}$) bands.}
+  \label{fig:optionA}
+\end{figure*}
+
+\subsection{Option A Bounded-FOV 3D Reconstruction Validation}
+Table~\ref{tab:optionA} and Figure~\ref{fig:optionA} quantify our Option~A refactor against the legacy global incremental map on identical $192$-frame \texttt{full\_suite} and $144$-frame \texttt{fast\_spin} scripts. Under Option~A, steady-state reconstruction latency drops to \textbf{847--862\,ms} (updates 3--5), raising delivered \texttt{map\_update} frequency by $+50\%$ ($4 \to 6$ updates) and consensus points by $+18.7\%$ ($2683 \to 3184$). Critically, back-projecting the final point cloud onto the initial $I_4$ frustum proves that legacy global mapping remained $100.0\%$ locked inside the initial FOV with zero upper-canopy points (\texttt{0,0,0}), whereas Option~A tracks camera yaw to $+50.7^\circ$ ($51.8\%$ points outside initial FOV) and restores full $3{\times}3$ image-plane coverage (\texttt{75,5,109} upper row) with zero false-positive foliage collision alerts.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Option~A vs.\ Legacy v2 3D reconstruction back-projection audit} (\texttt{benchmarks/g4\_optionA\_validation\_report.md}).}
+\label{tab:optionA}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Run (Colab G4)} & \textbf{Updates} & \textbf{Recon $p_{50}$} & \textbf{Consensus} & \textbf{Final Yaw} & \textbf{Init-FOV\%} \\
+\midrule
+Legacy v2 \texttt{full\_suite} & 4 & 1422.1\,ms & 2683 & $-0.1^\circ$ (lag) & 100.0\% (locked) \\
+\textbf{Option~A \texttt{full\_suite}} & \textbf{6} & \textbf{1126.5\,ms}$^\dagger$ & \textbf{3184} & $\mathbf{+50.7^\circ}$ & \textbf{48.2\%} (tracks) \\
+Option~A \texttt{fast\_spin} & 3 & 1673.4\,ms & 432$^\ddagger$ & $+138.4^\circ$ & 0.0\% (no blind) \\
+\bottomrule
+\multicolumn{6}{@{}l}{\scriptsize $^\dagger$Steady-state updates 3--5 measured $860.6, 846.9, 862.2\,\text{ms}$. $^\ddagger$432 single-frame $\text{hit}{=}1$ points.}
+\end{tabular}}
+\end{table}
+
+\section{Failure-Case Analysis \& Design Rationale}
+\noindent\textbf{Action-Geometry Slip (12.6\%) $\implies$ No Background World-Space Props.}
+In our colocated probe (\texttt{g4\_lingbot\_map2\_probe.json}), $\mathrm{Sim}(3)$ alignment between commanded $SE(3)$ poses and visual odometry revealed $\text{ATE}{=}0.7421$ over $5.9043$ units ($12.6\%$ slip). Any world-space 3D object anchored to the client's commanded pose visibly slides across neural terrain within $2\text{--}3\,\text{s}$. Isolating all 3D meshes to camera-local cockpit space guarantees $100\%$ geometric stability while preserving deep CG substance (PBR IBL, real-time light coupling, offscreen 3D point-cloud radar).
+
+\noindent\textbf{Low Native Resolution ($832{\times}464$) \& No $4\times$ RIFE/DLSS.}
+We explicitly rejected $4\times$ optical-flow interpolation (RIFE) and client neural super-resolution (DLSS) for two reasons: (1)~optical-flow interpolation requires buffering future frames, adding $60\text{--}120\,\text{ms}$ on top of an already tight $1.5\,\text{s}$ causal budget and warping high-contrast HUD edges; (2)~heavy local neural upscalers risk saturating mid-range TA GPUs. Combining $60\,\text{Hz}$ per-fragment homography ($0.1\,\text{ms}$), 5-tap AMD CAS ($0.15\,\text{ms}$), and crisp native-resolution 3D cockpit rasterization delivers both perceptual sharpness and zero added latency.
+
+\noindent\textbf{Fast-Spin Single-Frame Consensus Boundary ($138^\circ$ Turn).}
+During our extreme \texttt{optionA\_fast\_spin} test ($138.4^\circ$ turn in $1.6\,\text{s}$), frustum culling evicts old voxels immediately; \texttt{include\_current\_frame\_in\_snapshot=True} prevents radar blackout by displaying $432$ fresh $\text{hit}{=}1$ points, but multi-view collision consensus ($\text{hit}{\ge}2$) naturally requires one subsequent persistent keyframe (${\sim}0.85\,\text{s}$) to confirm new obstacles.
+
+\noindent\textbf{End-to-End Verification \& Live Demo Capture.}
+All backend, protocol, asset, and frontend modules pass automated tests (\texttt{59/59 pytest}, \texttt{5/5 first-frame validator}, \texttt{7/7 Vitest}, zero WebGL2 console errors across live multi-round browser inspection).
+
+\newpage
+\begin{figure}[h!]
+  \centering
+  \fbox{%
+    \begin{minipage}{0.94\columnwidth}
+      \centering
+      \vspace{0.8em}
+      \textbf{\small [Reserved Slot: Live Colab G4 1.0$\times$ Unedited Gameplay Hero Frame]}\\[3pt]
+      \scriptsize To be populated during final pre-submission Colab G4 session with synchronized\\
+      \texttt{wss://colab.diokong.com} neural video, live \texttt{LingBot-Map 2.0} radar, and mandatory Input OSD.
+      \vspace{0.8em}
+    \end{minipage}%
+  }
+  \caption{\textbf{Final live G4 capture slot.} Kept cleanly separated from offline Blender-backdrop CG verification plates (Fig.~\ref{fig:teaser}) to maintain strict experimental provenance.}
+  \label{fig:live_slot}
+\end{figure}
+
+\section{Conclusion \& Asset Attribution}
+Titan Neural Recon demonstrates that pairing real-time causal video world models with disciplined, latency-aware classical CG produces a genuinely playable 60\,FPS experience without relying on fragile depth guesses or heavy client neural upscalers.
+
+\noindent\textbf{Attribution \& Academic Integrity.} Cockpit base geometry and holographic grid decals derive from Respawn Entertainment's \emph{Titanfall~2} (\texttt{pov\_titan\_medium\_cockpit.mdl}) strictly for non-commercial academic coursework research; environment PBR materials, HDRIs, and photogrammetry props are CC0 from Poly Haven. All code, benchmarks, and AI-assisted development steps are transparently disclosed in \texttt{AI\_Usage\_Log.md}.
+
+{\footnotesize
+\begin{thebibliography}{5}
+\setlength{\itemsep}{2pt}
+\bibitem{lingbotworld} Robbyant Team. 2026. \emph{LingBot-World 2.0: Real-Time Causal Interactive World Models} (\texttt{lingbot-world-v2-1.3b-causal-fast} \& \texttt{lingbot-world-v2-realtime}).
+\bibitem{lingbotmap} Robbyant Team. 2026. \emph{LingBot-Map 2.0: Streaming Feed-Forward 3D Geometry Reconstruction} (\texttt{lingbot-map-v2-base-streaming}).
+\bibitem{cas} T.~Lottes / AMD GPUOpen. 2019. \emph{FidelityFX Contrast Adaptive Sharpening (CAS)}.
+\bibitem{umeyama} S.~Umeyama. 1991. Least-Squares Estimation of Transformation Parameters Between Two Point Patterns. \emph{IEEE TPAMI} 13(4): 376--380.
+\bibitem{sage} J.~Zhang et al. 2025. \emph{SageAttention2: Efficient Accurate Low-Bit Attention for Diffusion Inference}.
+\end{thebibliography}}
+
+\end{document}
