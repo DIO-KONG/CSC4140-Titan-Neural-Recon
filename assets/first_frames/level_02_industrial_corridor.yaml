@@ -1,0 +1,47 @@
+# level_02_industrial_corridor.yaml — IMC Industrial Corridor
+# Generated via Blender 4.2 Cycles GPU + Poly Haven CC0 assets (strict 832x464, hFOV=90 deg)
+# Protocol alignment: docs/protocol.md v0.2
+
+session_id: level_02_industrial_corridor
+title: "IMC Industrial Corridor"
+subtitle: "Tight heavy-steel hangar corridor (also calibrated collision & metric-depth fixture)"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/level_02_industrial_corridor.png
+first_depth_m: assets/first_frames/level_02_industrial_corridor_depth.npy
+client_preview: "/levels/level_02_industrial_corridor.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.0
+  roll_deg: 0.0
+  pitch_deg: 0.0
+
+prompt: >-
+  First-person view advancing down a weathered abandoned sci-fi industrial concrete corridor, heavy steel ceiling ribs, industrial pipes, military crates, rusted barrels, concrete barriers, alternating cool white and amber overhead bay lights, realistic PBR game engine lighting, no HUD.
+
+stage_prompts:
+  - "Emergency red-amber warning strobes activate down the industrial corridor, steam vents from side pipes."
+  - "Heavy blast doors ahead unlock with bright cyan maintenance floodlights illuminating the hangar bay."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 150
+  collision_risk_threshold: 0.52
+  damage_per_hit: 15
+  damage_cooldown_s: 1.0
+  artifacts_total: 3
+  scan_cooldown_s: 2.5
+  exploration_thresholds: [0.16, 0.34, 0.52]
+  beacon_labels:
+    - "Reactor Relay Node"
+    - "Hydraulic Conduit Key"
+    - "Blast Bulkhead Override"

@@ -1,0 +1,47 @@
+# level_01_dusk_ruins.yaml — Dusk Canyon Ruins
+# Generated via Blender 4.2 Cycles GPU + Poly Haven CC0 assets (strict 832x464, hFOV=90 deg)
+# Protocol alignment: docs/protocol.md v0.2
+
+session_id: level_01_dusk_ruins
+title: "Dusk Canyon Ruins"
+subtitle: "Alien sunset canyon with monolith archway & glowing beacons"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/level_01_dusk_ruins.png
+first_depth_m: assets/first_frames/level_01_dusk_ruins_depth.npy
+client_preview: "/levels/level_01_dusk_ruins.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.0
+  roll_deg: 0.0
+  pitch_deg: 0.0
+
+prompt: >-
+  First-person view moving through an ancient alien sandstone canyon at golden dusk, weathered carved stone pillars with faint cyan energy runes flanking a clear rocky path, towering canyon cliffs, warm volumetric sunset mist, photorealistic game footage, no HUD, no characters.
+
+stage_prompts:
+  - "Golden dust storm rises through the ancient canyon, cyan monolith runes brighten intensely."
+  - "Dusk deepens into violet twilight as ancient energy beams arc between the canyon stone pillars."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.56
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "Cyan Monolith Shard"
+    - "Solar Canyon Core"
+    - "Archway Resonance Seal"

@@ -1,0 +1,47 @@
+# level_03_frontier_outpost.yaml — Frontier Outpost Courtyard
+# Generated via Blender 4.2 Cycles GPU + Poly Haven CC0 assets (strict 832x464, hFOV=90 deg)
+# Protocol alignment: docs/protocol.md v0.2
+
+session_id: level_03_frontier_outpost
+title: "Frontier Outpost Courtyard"
+subtitle: "Crisp sunlit desert military base with high-contrast shadows & depth parallax"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/level_03_frontier_outpost.png
+first_depth_m: assets/first_frames/level_03_frontier_outpost_depth.npy
+client_preview: "/levels/level_03_frontier_outpost.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.0
+  roll_deg: 0.0
+  pitch_deg: 0.0
+
+prompt: >-
+  First-person view crossing a bright sunlit desert military outpost courtyard, concrete bunkers, chain-link fences, military supply crates, fuel barrels, concrete road barriers, distant arid rock cliffs under crisp high-contrast daylight shadows, photorealistic game footage, no HUD.
+
+stage_prompts:
+  - "High desert wind kicks up swirling sunlit dust clouds across the military outpost courtyard."
+  - "Late afternoon sun casts long dramatic golden shadows across the frontier bunkers and comms tower."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.58
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.2, 0.4, 0.6]
+  beacon_labels:
+    - "Outpost Uplink Core"
+    - "Supply Depot Cipher"
+    - "Comms Tower Relay"

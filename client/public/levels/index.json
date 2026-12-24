@@ -1,0 +1,37 @@
+[
+  {
+    "id": "level_01_dusk_ruins",
+    "title": "Dusk Canyon Ruins",
+    "subtitle": "Alien sunset canyon with monolith archway & glowing beacons",
+    "preview": "/levels/level_01_dusk_ruins.png",
+    "prompt": "First-person view moving through an ancient alien sandstone canyon at golden dusk, weathered carved stone pillars with faint cyan energy runes flanking a clear rocky path, towering canyon cliffs, warm volumetric sunset mist, photorealistic game footage, no HUD, no characters."
+  },
+  {
+    "id": "level_02_industrial_corridor",
+    "title": "IMC Industrial Corridor",
+    "subtitle": "Tight heavy-steel hangar corridor (also calibrated collision & metric-depth fixture)",
+    "preview": "/levels/level_02_industrial_corridor.png",
+    "prompt": "First-person view advancing down a weathered abandoned sci-fi industrial concrete corridor, heavy steel ceiling ribs, industrial pipes, military crates, rusted barrels, concrete barriers, alternating cool white and amber overhead bay lights, realistic PBR game engine lighting, no HUD."
+  },
+  {
+    "id": "level_03_frontier_outpost",
+    "title": "Frontier Outpost Courtyard",
+    "subtitle": "Crisp sunlit desert military base with high-contrast shadows & depth parallax",
+    "preview": "/levels/level_03_frontier_outpost.png",
+    "prompt": "First-person view crossing a bright sunlit desert military outpost courtyard, concrete bunkers, chain-link fences, military supply crates, fuel barrels, concrete road barriers, distant arid rock cliffs under crisp high-contrast daylight shadows, photorealistic game footage, no HUD."
+  },
+  {
+    "id": "level_04_overgrown_atrium",
+    "title": "Overgrown Moss Ruins",
+    "subtitle": "Lush forest stone trail testing cool-green light coupling & canopy depth",
+    "preview": "/levels/level_04_overgrown_atrium.png",
+    "prompt": "First-person view moving along an overgrown mossy cobblestone trail through an ancient conifer forest, weathered stone ruin archways, mossy boulders, ferns, tall fir trees under soft cool-green dappled forest light, subtle woodland mist, photorealistic game footage, no HUD, no characters."
+  },
+  {
+    "id": "level_05_night_depot",
+    "title": "Night Neon Supply Depot",
+    "subtitle": "Dark wet-asphalt cyber depot contrasting coupled vs built-in cockpit lighting",
+    "preview": "/levels/level_05_night_depot.png",
+    "prompt": "First-person view moving through a dark futuristic night-time industrial supply depot, wet reflective dark asphalt driveway, steel overhead gantries illuminated by cool cyan lights on the left and warm amber floodlights on the right, concrete barriers, generators, military crates, atmospheric night mist, no HUD."
+  }
+]

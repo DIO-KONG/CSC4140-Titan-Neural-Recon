@@ -1,0 +1,47 @@
+# level_05_night_depot.yaml — Night Neon Supply Depot
+# Generated via Blender 4.2 Cycles GPU + Poly Haven CC0 assets (strict 832x464, hFOV=90 deg)
+# Protocol alignment: docs/protocol.md v0.2
+
+session_id: level_05_night_depot
+title: "Night Neon Supply Depot"
+subtitle: "Dark wet-asphalt cyber depot contrasting coupled vs built-in cockpit lighting"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/level_05_night_depot.png
+first_depth_m: assets/first_frames/level_05_night_depot_depth.npy
+client_preview: "/levels/level_05_night_depot.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.0
+  roll_deg: 0.0
+  pitch_deg: 0.0
+
+prompt: >-
+  First-person view moving through a dark futuristic night-time industrial supply depot, wet reflective dark asphalt driveway, steel overhead gantries illuminated by cool cyan lights on the left and warm amber floodlights on the right, concrete barriers, generators, military crates, atmospheric night mist, no HUD.
+
+stage_prompts:
+  - "Depot lockdown sirens bathe the wet asphalt in pulsing cyan and amber floodlights through night fog."
+  - "Overhead cargo bay floodlights surge to full brightness as mist rolls across the steel gantries."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.56
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "Depot Power Cell"
+    - "Cryo Cargo Transponder"
+    - "Gantry Security Key"
