@@ -74,10 +74,10 @@ export class RadarPass {
 
     const pointSpriteMat = new THREE.ShaderMaterial({
       uniforms: {
-        // World diameter ~0.12 projected onto 256px target at vFOV=50 deg: 0.12*256/(2*tan(25 deg)) ~= 32.9
-        uPointScale: { value: 28.0 },
-        uMinPointPx: { value: 2.0 },
-        uMaxPointPx: { value: 5.5 },
+        // World diameter ~0.14 projected onto 256px target at vFOV=50 deg
+        uPointScale: { value: 34.0 },
+        uMinPointPx: { value: 2.4 },
+        uMaxPointPx: { value: 6.5 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 color;

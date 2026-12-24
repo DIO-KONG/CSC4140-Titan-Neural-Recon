@@ -376,7 +376,7 @@ export class CockpitForegroundPass {
           return;
         }
 
-        // Collect emissive status LED materials for live collision-risk tinting
+        // Collect emissive status LED materials and tune authentic TF2 holo-screen monitors
         const isStatus =
           name.startsWith('Status_Bar') ||
           name.includes('Stick_Hat') ||
@@ -388,6 +388,13 @@ export class CockpitForegroundPass {
           if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const std = m as THREE.MeshStandardMaterial;
             std.envMapIntensity = 0.85;
+            if (std.emissiveMap) {
+              // Prevent ACES tone-mapping washout & ambient bounce so TF2 holo grids stay razor-sharp
+              std.color.setRGB(0.05, 0.07, 0.09);
+              std.roughness = 0.32;
+              std.metalness = 0.05;
+              std.emissiveIntensity = 0.65;
+            }
             if (isStatus && !statusMaterials.includes(std)) {
               statusMaterials.push(std);
             }
@@ -456,10 +463,10 @@ export class CockpitForegroundPass {
     const moveMag = Math.min(1.0, Math.hypot(params.motion.forward, params.motion.strafe));
     this.bobPhase += dt * (2.2 + moveMag * 7.2);
 
-    // Heavy mech chassis: slower hydraulic lag behind immediate pilot controls
+    // Heavy mech chassis: slower hydraulic lag behind immediate pilot controls (+0.022 Y lift keeps full radar bezel above viewport edge)
     this.tmpChassisPos.set(
       -params.motion.strafe * 0.015 + Math.sin(this.bobPhase * 0.5) * 0.0025 * moveMag,
-      Math.abs(Math.cos(this.bobPhase)) * -0.008 * moveMag - 0.0018 * Math.sin(params.timeSec * 1.8),
+      0.022 + Math.abs(Math.cos(this.bobPhase)) * -0.008 * moveMag - 0.0018 * Math.sin(params.timeSec * 1.8),
       params.motion.forward * 0.009
     );
     this.tmpChassisRot.set(
@@ -542,7 +549,7 @@ export class CockpitForegroundPass {
     if (this.activeRig) {
       for (const m of this.activeRig.statusMaterials) {
         m.emissive.copy(this.tmpAlertColor);
-        m.emissiveIntensity = (1.6 + risk * 1.4) * pulse;
+        m.emissiveIntensity = (0.85 + risk * 1.35) * pulse;
       }
     }
 

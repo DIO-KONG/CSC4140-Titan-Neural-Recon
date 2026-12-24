@@ -60,6 +60,19 @@ if (initCas && ['on', 'split', 'off'].includes(initCas)) {
 void foregroundPass.loadVariant(initChassis, customModel).then(() => syncAllToggles());
 
 let latestCollisionRisk = 0.0;
+const demoRiskParam = params.get('demo_risk');
+const demoRiskOverride =
+  demoRiskParam !== null && Number.isFinite(Number(demoRiskParam))
+    ? Math.max(0, Math.min(1, Number(demoRiskParam)))
+    : null;
+const demoPulseParam = params.get('demo_pulse');
+const demoPulseOverride =
+  demoPulseParam !== null && Number.isFinite(Number(demoPulseParam))
+    ? Math.max(0, Math.min(1, Number(demoPulseParam)))
+    : null;
+if (demoRiskOverride !== null) {
+  latestCollisionRisk = demoRiskOverride;
+}
 let renderFrameCount = 0;
 let renderFpsTimerMs = performance.now();
 let measuredRenderFps = 0;
@@ -202,9 +215,12 @@ const wsClient = new RealtimeWsClient(defaultWsUrl, {
     });
   },
   onMapUpdate: (msg) => {
-    latestCollisionRisk = Number(msg.collision_risk ?? 0);
-    radarPass.ingestMapUpdate(msg);
-    hud.updateMapTelemetry(msg);
+    const rawRisk = Number(msg.collision_risk ?? 0);
+    const effRisk = demoRiskOverride !== null ? Math.max(demoRiskOverride, rawRisk) : rawRisk;
+    latestCollisionRisk = effRisk;
+    const effMsg = demoRiskOverride !== null ? { ...msg, collision_risk: effRisk } : msg;
+    radarPass.ingestMapUpdate(effMsg);
+    hud.updateMapTelemetry(effMsg);
   },
   onGameState: (msg) => {
     hud.updateGameState(msg);
@@ -248,15 +264,6 @@ async function loadPreviewBackdrop(url: string): Promise<void> {
 const previewBgUrl = params.get('preview_bg');
 if (previewBgUrl) {
   void loadPreviewBackdrop(previewBgUrl);
-}
-
-// Optional synthetic state injection via URL for reproducible automated UI inspection (`?demo_risk=0.82`)
-const demoRiskParam = params.get('demo_risk');
-if (demoRiskParam !== null) {
-  const r = Number(demoRiskParam);
-  if (Number.isFinite(r)) {
-    latestCollisionRisk = Math.max(0, Math.min(1, r));
-  }
 }
 
 const MOVEMENT_KEYS = new Set([
@@ -427,8 +434,9 @@ function animate(nowMs: number): void {
   }
 
   const scanElapsed = nowMs - scanPulseStartedMs;
-  const scanPulse =
+  const liveScanPulse =
     scanElapsed >= 0 && scanElapsed <= SCAN_PULSE_DURATION_MS ? scanElapsed / SCAN_PULSE_DURATION_MS : 0.0;
+  const scanPulse = demoPulseOverride !== null ? demoPulseOverride : liveScanPulse;
 
   const deltaR = cameraCtrl.computeResidualRotation(paced.ackEventId, paced.poseC2W, nowMs);
   backgroundPass.update({

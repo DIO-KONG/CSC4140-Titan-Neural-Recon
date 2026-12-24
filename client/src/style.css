@@ -125,6 +125,7 @@ html, body, #app {
   pointer-events: none;
   z-index: 6;
   transition: transform 0.12s ease;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9));
 }
 
 .ret-arc {
@@ -193,7 +194,7 @@ html, body, #app {
   position: fixed;
   top: 12px;
   left: 14px;
-  width: 262px;
+  width: 274px;
   padding: 10px 12px;
   background: var(--bg-glass);
   border: 1px solid var(--border-cyan);
@@ -212,6 +213,12 @@ html, body, #app {
   font-size: 11px;
 }
 
+.mh-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .mh-badge {
   padding: 1px 6px;
   font-size: 10px;
@@ -219,6 +226,17 @@ html, body, #app {
   letter-spacing: 0.08em;
   color: #031522;
   background: var(--cyan);
+  border-radius: 2px;
+}
+
+.mh-subbadge {
+  padding: 1px 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--cyan-bright);
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 2px;
 }
 
@@ -692,11 +710,12 @@ html, body, #app {
   position: fixed;
   bottom: 12px;
   right: 14px;
-  padding: 4px 10px;
+  padding: 3px 8px;
   border-radius: 3px;
-  background: rgba(6, 12, 22, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  font-size: 10px;
+  background: rgba(6, 12, 22, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
   color: #cbd5e1;
   transition: opacity 0.2s ease;
   pointer-events: none;

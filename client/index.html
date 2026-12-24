@@ -37,7 +37,10 @@
       <!-- Top-left Titan survival, beacons & mission event feed -->
       <section id="mission-hud">
         <div class="mh-header">
-          <span class="mh-badge" id="hud-chassis-tag">VANGUARD</span>
+          <span class="mh-tags">
+            <span class="mh-badge" id="hud-chassis-tag">VANGUARD</span>
+            <span class="mh-subbadge" id="hud-light-tag">HYB</span>
+          </span>
           <span class="mh-clock" id="hud-timer">03:00</span>
           <span class="mh-score"><em id="hud-score">0000</em> PTS</span>
         </div>
@@ -145,8 +148,8 @@
         </div>
       </div>
 
-      <!-- Subtle bottom-center pointer lock hint -->
-      <div id="hud-lock-hint">Click viewport to lock mouse · WASD Move · SPACE Pulse Scan · T Titan · L Light · V CAS Split · H HUD · R Reset</div>
+      <!-- Subtle bottom-right pointer lock hint (clear of center radar bezel) -->
+      <div id="hud-lock-hint">Click Lock · WASD · SPACE Scan · T Titan · L Light · V CAS · G Levels · H HUD</div>
 
       <!-- Mission / Level Select Deployment Overlay -->
       <div id="mission-modal" class="modal-backdrop hidden">

@@ -65,6 +65,7 @@ export class HUDController {
   private readonly elLockHint: HTMLElement;
 
   private readonly elChassisTag: HTMLElement;
+  private readonly elLightTag: HTMLElement;
   private readonly elTimer: HTMLElement;
   private readonly elScore: HTMLElement;
   private readonly elHpText: HTMLElement;
@@ -137,6 +138,7 @@ export class HUDController {
     this.elLockHint = document.getElementById('hud-lock-hint')!;
 
     this.elChassisTag = document.getElementById('hud-chassis-tag')!;
+    this.elLightTag = document.getElementById('hud-light-tag')!;
     this.elTimer = document.getElementById('hud-timer')!;
     this.elScore = document.getElementById('hud-score')!;
     this.elHpText = document.getElementById('hud-hp-text')!;
@@ -336,6 +338,8 @@ export class HUDController {
     this.elChassisBtn.textContent = `Titan [T]: ${params.chassis === 'imc_heavy' ? 'IMC HEAVY' : params.chassis.toUpperCase()}`;
     this.elLightBtn.textContent = `Light [L]: ${params.lightingMode.toUpperCase()}`;
     this.elChassisTag.textContent = params.chassis === 'imc_heavy' ? 'IMC HEAVY' : params.chassis.toUpperCase();
+    this.elLightTag.textContent =
+      params.lightingMode === 'hybrid' ? 'HYB' : params.lightingMode === 'coupled' ? 'CPL' : 'INT';
     this.elModelName.textContent = params.modelLabel;
     this.elCasSplitLabels.classList.toggle('hidden', params.casMode !== 'split');
   }
