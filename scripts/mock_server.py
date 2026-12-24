@@ -18,6 +18,7 @@ import json
 import math
 from pathlib import Path
 import struct
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +29,13 @@ from PIL import Image, ImageDraw
 import websockets
 from websockets.datastructures import Headers
 from websockets.http11 import Response
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from server.game_loop import GameLoopConfig, GameLoopManager  # noqa: E402
+
+_FIRST_FRAMES_DIR = _REPO_ROOT / "assets" / "first_frames"
 
 RECORDING_MAGIC = b"C414REC1"
 _REC_HEADER_STRUCT = struct.Struct("<dI")
@@ -633,6 +641,7 @@ async def handle_client(
     replay_pacing: str = "fps",
     replay_loop: bool = True,
     enable_intro_sweep: bool = False,
+    game_cfg: GameLoopConfig | None = None,
 ) -> None:
     state = MockWorldState(
         width=replay.width if replay is not None else 832,
@@ -641,6 +650,7 @@ async def handle_client(
         chunk_frames=replay.chunk_frames if replay is not None else 16,
         enable_intro_sweep=enable_intro_sweep,
     )
+    game_loop = GameLoopManager(game_cfg)
     initialized = asyncio.Event()
     stop_event = asyncio.Event()
     replay_reset_event = asyncio.Event()
@@ -720,6 +730,21 @@ async def handle_client(
                             "server_ts_ms": int(time.time() * 1000),
                         }
                     await ws.send(msgspec.msgpack.encode(ready_payload))
+                    sid = str(msg.get("session_id") or "").strip()
+                    if sid and "/" not in sid and "\\" not in sid and ".." not in sid:
+                        yml = _FIRST_FRAMES_DIR / f"{sid}.yaml"
+                        if yml.is_file():
+                            gstate = game_loop.reconfigure(GameLoopConfig.from_yaml(yml))
+                        else:
+                            gstate = game_loop.reset()
+                    else:
+                        gstate = game_loop.reset()
+                    state.hp = gstate["hp"]
+                    state.score = gstate["score"]
+                    state.artifacts_found = gstate["artifacts_found"]
+                    state.artifacts_total = gstate["artifacts_total"]
+                    state.active_event = gstate["active_event"]
+                    await ws.send(msgspec.msgpack.encode(gstate))
                     initialized.set()
                 elif mtype == "event":
                     try:
@@ -745,9 +770,16 @@ async def handle_client(
                             if "prompt" in payload and payload["prompt"]:
                                 state.prompt = str(payload["prompt"])
                                 state.active_event = f"Prompt updated: {state.prompt[:48]}"
-                            if "ability" in payload and payload["ability"] == "radar_pulse":
-                                state.score += 100
-                                state.active_event = "Radar pulse emitted (+100)"
+                            if "ability" in payload and payload["ability"]:
+                                outcome = game_loop.on_ability(str(payload["ability"]))
+                                if outcome.triggered_prompt:
+                                    state.prompt = outcome.triggered_prompt
+                                gstate = outcome.state
+                                state.hp = gstate["hp"]
+                                state.score = gstate["score"]
+                                state.artifacts_found = gstate["artifacts_found"]
+                                state.active_event = gstate["active_event"]
+                                await ws.send(msgspec.msgpack.encode(gstate))
                             cam = payload.get("camera_actions")
                             if cam and isinstance(cam, list) and cam[-1]:
                                 state.use_se3_control = False
@@ -768,11 +800,13 @@ async def handle_client(
                     state.active_keys.clear()
                     state.visited_cells_2d.clear()
                     state.intro_remaining_frames = 16 if state.enable_intro_sweep else 0
-                    state.hp = 100
-                    state.score = 0
-                    state.artifacts_found = 0
+                    gstate = game_loop.reset()
+                    state.hp = gstate["hp"]
+                    state.score = gstate["score"]
+                    state.artifacts_found = gstate["artifacts_found"]
                     state.start_ts = time.monotonic()
-                    state.active_event = "World reset"
+                    state.active_event = gstate["active_event"]
+                    await ws.send(msgspec.msgpack.encode(gstate))
                     if replay is not None:
                         replay_reset_event.set()
         except websockets.ConnectionClosed:
@@ -874,9 +908,20 @@ async def handle_client(
             try:
                 await ws.send(msgspec.msgpack.encode(frame_msg))
                 if idx_in_chunk == 0:
+                    map_msg = build_mock_map_update(state, chunk_id)
                     if state.enable_3d_map:
-                        await ws.send(msgspec.msgpack.encode(build_mock_map_update(state, chunk_id)))
-                    await ws.send(msgspec.msgpack.encode(build_mock_game_state(state)))
+                        await ws.send(msgspec.msgpack.encode(map_msg))
+                    gstate, _ = game_loop.on_map_update(
+                        explored_ratio=float(map_msg["explored_ratio"]),
+                        collision_risk=float(map_msg["collision_risk"]),
+                        nearest_obstacle_dist=float(map_msg["nearest_obstacle_dist"]),
+                        pose_map_c2w=map_msg["pose_map_c2w"],
+                    )
+                    state.hp = gstate["hp"]
+                    state.score = gstate["score"]
+                    state.artifacts_found = gstate["artifacts_found"]
+                    state.active_event = gstate["active_event"]
+                    await ws.send(msgspec.msgpack.encode(gstate))
             except websockets.ConnectionClosed:
                 break
 
@@ -936,6 +981,7 @@ async def run_server(
     replay_pacing: str = "fps",
     replay_loop: bool = True,
     enable_intro_sweep: bool = False,
+    game_cfg: GameLoopConfig | None = None,
 ) -> None:
     if replay is not None:
         print(
@@ -946,7 +992,7 @@ async def run_server(
     else:
         print(
             f"[mock_server] Listening on ws://{host}:{port}/v1/realtime_video/generate "
-            f"({fps} FPS, intro_sweep={enable_intro_sweep})"
+            f"({fps} FPS, intro_sweep={enable_intro_sweep}, game={game_cfg.session_id if game_cfg else 'default'})"
         )
     async with websockets.serve(
         lambda ws: handle_client(
@@ -956,6 +1002,7 @@ async def run_server(
             replay_pacing=replay_pacing,
             replay_loop=replay_loop,
             enable_intro_sweep=enable_intro_sweep,
+            game_cfg=game_cfg,
         ),
         host,
         port,
@@ -991,8 +1038,14 @@ def main() -> None:
         action="store_true",
         help="Simulate server/control.py 1.0s deterministic intro calibration sweep after init/reset",
     )
+    parser.add_argument(
+        "--game-config",
+        default=None,
+        help="Optional level_*.yaml config for GameLoopManager closed-loop gameplay",
+    )
     args = parser.parse_args()
     replay = load_replay_recording(args.replay) if args.replay else None
+    game_cfg = GameLoopConfig.from_yaml(Path(args.game_config)) if args.game_config else None
     asyncio.run(
         run_server(
             args.host,
@@ -1002,6 +1055,7 @@ def main() -> None:
             replay_pacing=args.replay_pacing,
             replay_loop=not args.no_loop,
             enable_intro_sweep=args.enable_intro_sweep,
+            game_cfg=game_cfg,
         )
     )
 

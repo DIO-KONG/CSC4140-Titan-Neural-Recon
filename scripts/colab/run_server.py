@@ -78,7 +78,7 @@ def build_server_cmd(
         "--preset",
         env.get("WS_PRESET", "fast").strip() or "fast",
         "--frame-num",
-        env.get("WS_FRAME_NUM", "1201").strip() or "1201",
+        env.get("WS_FRAME_NUM", "3601").strip() or "3601",
         "--lingbot-repo",
         str(lingbot_repo),
     ]
@@ -86,6 +86,9 @@ def build_server_cmd(
     default_image = env.get("WS_DEFAULT_IMAGE", "").strip()
     if default_image:
         cmd.extend(["--default-image", default_image])
+    game_config = env.get("GAME_CONFIG", "").strip()
+    if game_config:
+        cmd.extend(["--game-config", game_config])
     metrics_out = env.get("WS_METRICS_OUT", "").strip()
     if metrics_out:
         cmd.extend(["--metrics-out", metrics_out])

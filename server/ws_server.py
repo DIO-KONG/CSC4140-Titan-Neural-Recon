@@ -27,8 +27,11 @@ import websockets
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
+from .game_loop import GameLoopConfig, GameLoopManager
 from .recon_3d import MapUpdatePacket, ReconConfig, StreamingRecon3D
 from .world_engine import EncodedFramePacket, EngineConfig, WorldEngine, _query_vram_gb
+
+_FIRST_FRAMES_DIR = Path(__file__).resolve().parents[1] / "assets" / "first_frames"
 
 log = logging.getLogger("server.ws_server")
 
@@ -66,13 +69,19 @@ class RealtimeStreamingServer:
         engine: WorldEngine,
         recon: StreamingRecon3D | None = None,
         max_send_queue: int = 8,
+        game_loop: GameLoopManager | None = None,
+        enable_game_loop: bool = True,
     ) -> None:
         self.engine = engine
         self.recon = recon
         self.max_send_queue = max_send_queue
+        self.game_loop: GameLoopManager | None = (
+            game_loop if game_loop is not None else (GameLoopManager() if enable_game_loop else None)
+        )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._active_frame_queue: asyncio.Queue[bytes] | None = None
         self._active_map_queue: asyncio.Queue[bytes] | None = None
+        self._active_game_queue: asyncio.Queue[bytes] | None = None
         self._active_send_wake: asyncio.Event | None = None
         self._active_ws: Any = None
         self._dropped_ws_frames = 0
@@ -175,6 +184,15 @@ class RealtimeStreamingServer:
         )
         loop.call_soon_threadsafe(self._enqueue_drop_oldest, fq, payload, wake, True)
 
+    def _enqueue_game_state(self, state: dict[str, Any]) -> None:
+        loop = self._loop
+        gq = self._active_game_queue
+        wake = self._active_send_wake
+        if loop is None or gq is None or wake is None or loop.is_closed():
+            return
+        payload = msgspec.msgpack.encode(state)
+        loop.call_soon_threadsafe(self._enqueue_drop_oldest, gq, payload, wake, False)
+
     def _on_map_update(self, pkt: MapUpdatePacket) -> None:
         """Called from StreamingRecon3D worker thread; enqueues MessagePack `map_update`."""
         loop = self._loop
@@ -200,6 +218,14 @@ class RealtimeStreamingServer:
             }
         )
         loop.call_soon_threadsafe(self._enqueue_drop_oldest, mq, payload, wake, False)
+        if self.game_loop is not None:
+            gstate, _ = self.game_loop.on_map_update(
+                explored_ratio=pkt.explored_ratio,
+                collision_risk=pkt.collision_risk,
+                nearest_obstacle_dist=pkt.nearest_obstacle_dist,
+                pose_map_c2w=pkt.pose_map_c2w,
+            )
+            self._enqueue_game_state(gstate)
 
     def _enqueue_drop_oldest(
         self,
@@ -231,10 +257,12 @@ class RealtimeStreamingServer:
 
         frame_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=self.max_send_queue)
         map_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=1)
+        game_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=1)
         send_wake = asyncio.Event()
         self._active_ws = ws
         self._active_frame_queue = frame_q
         self._active_map_queue = map_q
+        self._active_game_queue = game_q
         self._active_send_wake = send_wake
         initialized = asyncio.Event()
         stop_event = asyncio.Event()
@@ -315,6 +343,18 @@ class RealtimeStreamingServer:
                             }
                         )
                         await ws.send(ready_msg)
+                        if self.game_loop is not None:
+                            sid = str(msg.get("session_id") or "").strip()
+                            if sid and "/" not in sid and "\\" not in sid and ".." not in sid:
+                                yml = _FIRST_FRAMES_DIR / f"{sid}.yaml"
+                                if yml.is_file():
+                                    self.game_loop.reconfigure(GameLoopConfig.from_yaml(yml))
+                                else:
+                                    self.game_loop.reset()
+                            else:
+                                self.game_loop.reset()
+                            # Enqueue initial game_state (yields to first frame so TTFF is unaffected)
+                            self._enqueue_game_state(self.game_loop.snapshot())
                         self.engine.set_client_active(True)
                         initialized.set()
                     elif mtype == "event":
@@ -324,6 +364,8 @@ class RealtimeStreamingServer:
                             log.warning("Ignored malformed client event: %s", exc)
                     elif mtype == "reset":
                         self.engine.reset_level()
+                        if self.game_loop is not None:
+                            self._enqueue_game_state(self.game_loop.reset())
             except websockets.ConnectionClosed:
                 pass
             except Exception:
@@ -335,6 +377,8 @@ class RealtimeStreamingServer:
 
         async def send_loop() -> None:
             await initialized.wait()
+            last_game_tick = time.monotonic()
+            sent_first_frame = False
             while not stop_event.is_set():
                 send_wake.clear()
                 data: bytes | None = None
@@ -343,14 +387,25 @@ class RealtimeStreamingServer:
                 except asyncio.QueueEmpty:
                     try:
                         data = frame_q.get_nowait()
+                        sent_first_frame = True
                     except asyncio.QueueEmpty:
-                        pass
+                        if sent_first_frame:
+                            try:
+                                data = game_q.get_nowait()
+                            except asyncio.QueueEmpty:
+                                pass
                 if data is None:
-                    try:
-                        await asyncio.wait_for(send_wake.wait(), timeout=0.25)
-                    except asyncio.TimeoutError:
-                        pass
-                    continue
+                    now_m = time.monotonic()
+                    if sent_first_frame and self.game_loop is not None and (now_m - last_game_tick) >= 1.0:
+                        last_game_tick = now_m
+                        gstate, _ = self.game_loop.tick()
+                        data = msgspec.msgpack.encode(gstate)
+                    else:
+                        try:
+                            await asyncio.wait_for(send_wake.wait(), timeout=0.25)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                 try:
                     await ws.send(data)
                 except websockets.ConnectionClosed:
@@ -363,6 +418,7 @@ class RealtimeStreamingServer:
                 self._active_ws = None
                 self._active_frame_queue = None
                 self._active_map_queue = None
+                self._active_game_queue = None
                 self._active_send_wake = None
                 self.engine.set_client_active(False)
 
@@ -398,6 +454,12 @@ class RealtimeStreamingServer:
             prompt = payload.get("prompt")
             if prompt:
                 self.engine.update_dynamic_prompt(str(prompt))
+            ability = payload.get("ability")
+            if ability and self.game_loop is not None:
+                outcome = self.game_loop.on_ability(str(ability))
+                if outcome.triggered_prompt:
+                    self.engine.update_dynamic_prompt(outcome.triggered_prompt)
+                self._enqueue_game_state(outcome.state)
 
 
 async def serve_forever(
@@ -406,6 +468,8 @@ async def serve_forever(
     port: int,
     recon_cfg: ReconConfig | None = None,
     metrics_out: str | None = None,
+    game_cfg: GameLoopConfig | None = None,
+    enable_game_loop: bool = True,
 ) -> None:
     engine = WorldEngine(cfg)
     engine.build_and_start()
@@ -413,7 +477,8 @@ async def serve_forever(
     if recon_cfg is not None and recon_cfg.backend != "none":
         recon = StreamingRecon3D(recon_cfg)
         recon.start()
-    srv = RealtimeStreamingServer(engine, recon=recon)
+    game_loop = GameLoopManager(game_cfg) if enable_game_loop else None
+    srv = RealtimeStreamingServer(engine, recon=recon, game_loop=game_loop, enable_game_loop=enable_game_loop)
     srv.attach_loop(asyncio.get_running_loop())
 
     log.info(
@@ -479,6 +544,8 @@ def main() -> None:
     parser.add_argument("--recon-max-radius-dref", type=float, default=4.0)
     parser.add_argument("--recon-fov-margin-deg", type=float, default=15.0)
     parser.add_argument("--no-pause-when-idle", action="store_true")
+    parser.add_argument("--game-config", default="", help="Optional level_*.yaml path for GameLoopManager")
+    parser.add_argument("--disable-game-loop", action="store_true")
     parser.add_argument("--metrics-out", default=None)
     args = parser.parse_args()
 
@@ -512,8 +579,19 @@ def main() -> None:
         frustum_half_hfov_deg=45.0 + fov_margin,
         frustum_half_vfov_deg=30.0 + fov_margin,
     )
+    game_cfg = GameLoopConfig.from_yaml(Path(args.game_config)) if args.game_config else None
     try:
-        asyncio.run(serve_forever(cfg, args.host, args.port, recon_cfg=recon_cfg, metrics_out=args.metrics_out))
+        asyncio.run(
+            serve_forever(
+                cfg,
+                args.host,
+                args.port,
+                recon_cfg=recon_cfg,
+                metrics_out=args.metrics_out,
+                game_cfg=game_cfg,
+                enable_game_loop=not args.disable_game_loop,
+            )
+        )
     except KeyboardInterrupt:
         pass
 
