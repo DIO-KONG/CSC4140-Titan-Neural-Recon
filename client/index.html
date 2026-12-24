@@ -3,61 +3,201 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LingBot-World 2.0 — 60 FPS Hybrid CG Frontend</title>
+    <title>TITAN NEURAL RECON · CSC4140 LingBot-World 2.0</title>
   </head>
   <body>
     <div id="app">
       <canvas id="webgl-canvas"></canvas>
 
-      <!-- Subtle center reticle -->
-      <div id="reticle" aria-hidden="true"></div>
-
-      <!-- Calibration / Server error banner -->
-      <div id="hud-banner" class="banner" style="display: none;"></div>
-
-      <!-- Pointer lock guidance -->
-      <div id="hud-lock-hint">Click viewport to lock mouse look · WASD Move · Q/E Up/Down · Shift Sprint · R Reset</div>
-
-      <!-- Bottom-left 3D radar frame caption -->
-      <div id="radar-frame">
-        <div id="radar-label">3D RADAR · awaiting map_update</div>
+      <!-- Top-center dynamic tactical yaw compass tape -->
+      <div id="compass-wrap" aria-hidden="true">
+        <div class="compass-caret"></div>
+        <div class="compass-viewport">
+          <div id="compass-track"></div>
+        </div>
+        <div id="compass-deg">000°</div>
       </div>
 
-      <!-- Top-right live CG & protocol telemetry HUD -->
-      <aside id="hud">
-        <div class="hud-title">CSC4140 · LINGBOT-WORLD CG HUD</div>
-        <div class="hud-row"><span>Link</span><span id="hud-status">INIT</span></div>
-        <div class="hud-row"><span>Health</span><span id="hud-health">probing...</span></div>
-        <hr />
-        <div class="hud-row"><span>Render FPS</span><span id="hud-render-fps">0</span></div>
-        <div class="hud-row"><span>Neural FPS</span><span id="hud-neural-fps">0</span></div>
-        <div class="hud-row"><span>Chunk Gen</span><span id="hud-chunk-ms">0 ms</span></div>
-        <div class="hud-row"><span>Ring Buffer</span><span id="hud-buffer">0 / 6</span></div>
-        <div class="hud-row"><span>Ack / RTT</span><span id="hud-ack">#0 (0 ms)</span></div>
-        <div class="hud-row"><span>Input</span><span id="hud-keys" class="keys">[ IDLE ]</span></div>
-        <hr />
-        <div class="hud-row"><span>3D Points</span><span id="hud-recon-pts">0 pts</span></div>
-        <div class="hud-row"><span>Nearest Obs</span><span id="hud-recon-dist">--</span></div>
-        <div class="hud-row"><span>Explored</span><span id="hud-explored">0.0%</span></div>
-        <div class="hud-row">
-          <span>Collision</span>
-          <span class="risk-wrap">
-            <span class="risk-bar"><span id="hud-risk-fill"></span></span>
-            <span id="hud-risk-val">0.00</span>
-          </span>
+      <!-- Center dual-arc Titanfall reticle -->
+      <div id="reticle" aria-hidden="true">
+        <span class="ret-arc ret-l"></span>
+        <span class="ret-dot"></span>
+        <span class="ret-arc ret-r"></span>
+      </div>
+
+      <!-- CAS Split-Screen comparison badges (shown only when CAS=SPLIT) -->
+      <div id="cas-split-labels" class="hidden" aria-hidden="true">
+        <span class="split-tag split-left">RAW BILINEAR · 832×464</span>
+        <span class="split-tag split-right">AMD FIDELITYFX CAS (5-TAP)</span>
+      </div>
+
+      <!-- Calibration / Server error / Event alert banner -->
+      <div id="hud-banner" class="banner" style="display: none;"></div>
+
+      <!-- Top-left Titan survival, beacons & mission event feed -->
+      <section id="mission-hud">
+        <div class="mh-header">
+          <span class="mh-badge" id="hud-chassis-tag">VANGUARD</span>
+          <span class="mh-clock" id="hud-timer">03:00</span>
+          <span class="mh-score"><em id="hud-score">0000</em> PTS</span>
         </div>
-        <hr />
-        <div class="hud-controls">
-          <button id="btn-mode" type="button">Ctrl [M]: SE(3)</button>
-          <button id="btn-cas" type="button">CAS [C]: ON</button>
-          <button id="btn-cockpit" type="button">Cockpit [F]: ON</button>
-          <button id="btn-reset" type="button">Reset [R]</button>
+
+        <div class="shield-block">
+          <div class="shield-meta">
+            <span>TITAN SHIELD</span>
+            <span id="hud-hp-text">100 / 100</span>
+          </div>
+          <div id="hud-shield-segs" class="shield-segs" aria-label="Titan shield segments"></div>
         </div>
-        <div class="hud-ws-bar">
-          <input id="ws-url-input" type="text" spellcheck="false" />
-          <button id="btn-connect" type="button">Connect</button>
+
+        <div class="beacon-row">
+          <span class="beacon-label">BEACONS</span>
+          <div id="hud-beacons" class="beacon-pips"></div>
+          <span class="explored-chip">MAP <b id="hud-explored">0.0%</b></span>
+        </div>
+
+        <div class="pulse-row">
+          <span class="pulse-key">SPACE</span>
+          <div class="pulse-bar-wrap">
+            <div id="hud-pulse-fill" class="pulse-bar-fill"></div>
+          </div>
+          <span id="hud-pulse-text" class="pulse-ready">PULSE READY</span>
+        </div>
+
+        <div id="hud-event-feed" class="event-feed">AWAITING NEURAL UPLINK...</div>
+      </section>
+
+      <!-- Top-right compact always-on telemetry pill + collapsible [H] engineering drawer -->
+      <aside id="telemetry-wrap">
+        <div id="telemetry-pill">
+          <span class="dot" id="hud-link-dot"></span>
+          <span class="pill-metric"><b id="pill-fps">0</b> FPS</span>
+          <span class="pill-sep">|</span>
+          <span class="pill-metric">WM <b id="pill-nfps">0</b>Hz</span>
+          <span class="pill-sep">|</span>
+          <span class="pill-metric"><b id="pill-chunk">0</b>ms</span>
+          <span class="pill-sep">|</span>
+          <span class="pill-metric">BUF <b id="pill-buf">0/4</b></span>
+          <span class="pill-sep">|</span>
+          <span class="pill-metric">RISK <b id="pill-risk">0.00</b></span>
+          <button id="btn-drawer" type="button" title="Toggle Telemetry & Controls [H]">[H]</button>
+        </div>
+
+        <div id="hud-drawer" class="drawer collapsed">
+          <div class="hud-title">ENGINEERING TELEMETRY &amp; CONTROLS</div>
+          <div class="hud-row"><span>Link</span><span id="hud-status">INIT</span></div>
+          <div class="hud-row"><span>Health</span><span id="hud-health">probing...</span></div>
+          <hr />
+          <div class="hud-row"><span>Render / Neural</span><span><b id="hud-render-fps">0</b> / <b id="hud-neural-fps">0</b> FPS</span></div>
+          <div class="hud-row"><span>Chunk / Buffer</span><span><b id="hud-chunk-ms">0 ms</b> · <b id="hud-buffer">0 / 4</b></span></div>
+          <div class="hud-row"><span>Ack / RTT</span><span id="hud-ack">#0 (0 ms)</span></div>
+          <div class="hud-row"><span>3D Cloud / Obs</span><span><b id="hud-recon-pts">0</b> pts · <b id="hud-recon-dist">--</b></span></div>
+          <div class="hud-row">
+            <span>Collision Risk</span>
+            <span class="risk-wrap">
+              <span class="risk-bar"><span id="hud-risk-fill"></span></span>
+              <span id="hud-risk-val">0.00</span>
+            </span>
+          </div>
+          <div class="hud-row"><span>Cockpit Asset</span><span id="hud-model-name">Loading...</span></div>
+          <hr />
+          <div class="hud-controls">
+            <button id="btn-chassis" type="button">Titan [T]: VANGUARD</button>
+            <button id="btn-light" type="button">Light [L]: HYBRID</button>
+            <button id="btn-cas" type="button">CAS [C/V]: ON</button>
+            <button id="btn-mode" type="button">Ctrl [M]: SE(3)</button>
+            <button id="btn-cockpit" type="button">Cockpit [F]: ON</button>
+            <button id="btn-levels" type="button">Levels [G]</button>
+            <button id="btn-scan" type="button">Pulse [SPACE]</button>
+            <button id="btn-reset" type="button">Reset [R]</button>
+          </div>
+          <div class="hud-ws-bar">
+            <input id="ws-url-input" type="text" spellcheck="false" />
+            <button id="btn-connect" type="button">Connect</button>
+          </div>
         </div>
       </aside>
+
+      <!-- Bottom-left live Keyboard & Mouse Input Overlay (Project.pdf mandatory demo OSD) -->
+      <div id="input-osd" aria-label="Live input overlay">
+        <div class="osd-keys">
+          <div class="osd-row">
+            <kbd data-key="Q">Q</kbd>
+            <kbd data-key="W">W</kbd>
+            <kbd data-key="E">E</kbd>
+          </div>
+          <div class="osd-row">
+            <kbd data-key="A">A</kbd>
+            <kbd data-key="S">S</kbd>
+            <kbd data-key="D">D</kbd>
+          </div>
+          <div class="osd-row osd-wide">
+            <kbd data-key="SHIFT" class="k-med">SHIFT</kbd>
+            <kbd data-key="SPACE" class="k-wide">PULSE</kbd>
+            <kbd data-key="R">R</kbd>
+          </div>
+        </div>
+        <div class="osd-mouse" title="Mouse look velocity">
+          <span class="mouse-ring">
+            <span id="osd-mouse-dot" class="mouse-dot"></span>
+          </span>
+          <span class="osd-mouse-label" id="hud-keys">LOOK</span>
+        </div>
+      </div>
+
+      <!-- Subtle bottom-center pointer lock hint -->
+      <div id="hud-lock-hint">Click viewport to lock mouse · WASD Move · SPACE Pulse Scan · T Titan · L Light · V CAS Split · H HUD · R Reset</div>
+
+      <!-- Mission / Level Select Deployment Overlay -->
+      <div id="mission-modal" class="modal-backdrop hidden">
+        <div class="modal-card mission-card">
+          <div class="modal-kicker">CSC4140 · LINGBOT-WORLD 2.0 + LINGBOT-MAP 2.0</div>
+          <h1>TITAN NEURAL RECON · DEPLOYMENT</h1>
+          <p class="modal-sub">Select a Blender-calibrated 16:9 sector (exact hFOV=90° &amp; metric depth) and Titanfall 2 chassis.</p>
+
+          <div class="section-label">SELECT TITAN CHASSIS</div>
+          <div id="modal-chassis-grid" class="chassis-grid">
+            <button type="button" class="chassis-opt active" data-chassis="vanguard">
+              <strong>BT-7274 VANGUARD</strong>
+              <span>Open panoramic recon · 76% clear FOV · Militia Olive PBR</span>
+            </button>
+            <button type="button" class="chassis-opt" data-chassis="imc_heavy">
+              <strong>IMC HEAVY CANOPY</strong>
+              <span>Reinforced A-pillars · stronger edge masking · Cold Titanium PBR</span>
+            </button>
+          </div>
+
+          <div class="section-label">SELECT SECTOR SEED (5 CYCLES 16:9 SCENES)</div>
+          <div id="modal-level-grid" class="level-grid"></div>
+
+          <div class="modal-footer">
+            <span id="modal-health-chip" class="health-chip">Server: probing...</span>
+            <div class="modal-actions">
+              <button id="btn-modal-close" type="button" class="btn-ghost">Dismiss</button>
+              <button id="btn-modal-deploy" type="button" class="btn-primary">DEPLOY TITAN</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Victory / Defeat Closed-Loop Settlement Overlay -->
+      <div id="settlement-modal" class="modal-backdrop hidden">
+        <div class="modal-card settle-card">
+          <div id="settle-kicker" class="modal-kicker">MISSION SUMMARY</div>
+          <h2 id="settle-title">MISSION COMPLETE</h2>
+          <p id="settle-sub" class="modal-sub">All sector beacons captured.</p>
+          <div class="settle-stats">
+            <div><span>FINAL SCORE</span><b id="settle-score">0</b></div>
+            <div><span>BEACONS</span><b id="settle-beacons">0 / 3</b></div>
+            <div><span>SHIELD LEFT</span><b id="settle-hp">100%</b></div>
+            <div><span>SECTOR MAPPED</span><b id="settle-explored">0%</b></div>
+          </div>
+          <div class="modal-actions center">
+            <button id="btn-settle-freeroam" type="button" class="btn-ghost">FREE ROAM</button>
+            <button id="btn-settle-redeploy" type="button" class="btn-primary">REDEPLOY [R]</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

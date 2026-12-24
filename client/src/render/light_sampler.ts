@@ -40,7 +40,7 @@ export class BackgroundLightSampler {
   public sampleIfDue(bitmap: ImageBitmap | null, stride = 4): void {
     if (!bitmap) return;
     this.frameCounter += 1;
-    if (this.frameCounter % stride !== 1) return;
+    if (stride > 1 && this.frameCounter % stride !== 1) return;
 
     this.ctx.drawImage(bitmap, 0, 0, this.w, this.h);
     const data = this.ctx.getImageData(0, 0, this.w, this.h).data;

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { CameraSE3Controller } from './core/camera_se3.ts';
 import { AsyncFramePacer } from './core/ring_buffer.ts';
 import { RealtimeWsClient } from './net/ws_client.ts';
+import type { CasMode, CockpitVariant, LevelSummary, LightingMode } from './protocol.ts';
 import { BackgroundPass } from './render/background_pass.ts';
 import { CockpitForegroundPass } from './render/foreground_pass.ts';
 import { BackgroundLightSampler } from './render/light_sampler.ts';
@@ -13,13 +14,16 @@ import { HUDController } from './ui/hud.ts';
  * 4-Pass Hybrid 60 FPS CG Frontend Entrypoint (`client/src/main.ts`):
  *   Pass 0 (Offscreen): 3D Point-Cloud Radar (`OpenCV -> Three.js` basis transform B = diag(1,-1,-1))
  *                       rendered into a 256x256 WebGLRenderTarget with circular point-sprite GLSL.
- *   Pass 1: Fullscreen neural video quad + fragment-shader Homography (H = K * DeltaR * K^-1) + 5-tap AMD CAS.
- *   Pass 2: Camera-space 3D mech cockpit (`clearDepth()`, Blinn-Phong + Hemisphere + Fresnel + built-in fill,
- *           instant control stick / heavy chassis lag, and embedded center-console radar screen).
- *   Pass 3: Non-blocking DOM HUD telemetry & runtime controls.
+ *   Pass 1: Fullscreen neural video quad + fragment-shader Homography (H = K * DeltaR * K^-1) +
+ *           5-tap AMD FidelityFX CAS (with live split-screen mode) + scan-pulse wave post-FX.
+ *   Pass 2: Camera-space 3D Titanfall 2 `.glb` cockpit (`clearDepth()`, PBR Hemisphere+Key coupled
+ *           to 16x9 background frame + built-in interior fill + PMREM IBL, instant joystick/throttle
+ *           vs heavy hydraulic chassis lag, and embedded center-console circular radar screen).
+ *   Pass 3: Non-blocking Titanfall tactical DOM HUD, live Demo Input OSD, & closed-loop modals.
  */
 
-const queryWs = new URLSearchParams(window.location.search).get('ws');
+const params = new URLSearchParams(window.location.search);
+const queryWs = params.get('ws');
 const envWs = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WS_URL;
 const defaultWsUrl = queryWs || envWs || 'ws://127.0.0.1:30000/v1/realtime_video/generate';
 
@@ -28,18 +32,32 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.autoClear = false;
-renderer.setClearColor(0x070b12, 1.0);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.setClearColor(0x060a12, 1.0);
 
 const backgroundPass = new BackgroundPass(window.innerWidth, window.innerHeight);
-const foregroundPass = new CockpitForegroundPass(window.innerWidth, window.innerHeight);
+const foregroundPass = new CockpitForegroundPass(window.innerWidth, window.innerHeight, renderer);
 const radarPass = new RadarPass();
 const lightSampler = new BackgroundLightSampler();
-// 队列上限从 6 降到 4，减少最坏情况下的 pacing 延迟
 const framePacer = new AsyncFramePacer(16, 4);
 const cameraCtrl = new CameraSE3Controller();
 
-// 关键：把离屏雷达纹理绑定到驾驶舱中控圆屏 Shader
+// Bind offscreen 3D point-cloud radar texture directly to cockpit center-console display shader
 foregroundPass.setRadarTexture(radarPass.texture);
+
+// Apply optional URL overrides for live comparison & automated screenshot inspection
+const initChassis = (params.get('cockpit') as CockpitVariant) || 'vanguard';
+const customModel = params.get('model') || undefined;
+const initLighting = params.get('lighting') as LightingMode | null;
+if (initLighting && ['hybrid', 'coupled', 'builtin'].includes(initLighting)) {
+  foregroundPass.lightingMode = initLighting;
+}
+const initCas = params.get('cas') as CasMode | null;
+if (initCas && ['on', 'split', 'off'].includes(initCas)) {
+  backgroundPass.casMode = initCas;
+}
+void foregroundPass.loadVariant(initChassis, customModel).then(() => syncAllToggles());
 
 let latestCollisionRisk = 0.0;
 let renderFrameCount = 0;
@@ -47,136 +65,323 @@ let renderFpsTimerMs = performance.now();
 let measuredRenderFps = 0;
 let lastTickMs = performance.now();
 let lastControlSendMs = 0;
+let scanPulseStartedMs = -1e9;
+const SCAN_PULSE_DURATION_MS = 900;
+let pulseKeyFlashUntilMs = 0;
+let previewHasStaticFrame = false;
+
+function syncAllToggles(): void {
+  hud.syncToggles({
+    mode: cameraCtrl.mode,
+    casMode: backgroundPass.casMode,
+    cockpitOn: foregroundPass.visible,
+    chassis: foregroundPass.activeVariant,
+    lightingMode: foregroundPass.lightingMode,
+    modelLabel: foregroundPass.loadedLabel,
+  });
+}
+
+function triggerScanPulse(): void {
+  const now = performance.now();
+  scanPulseStartedMs = now;
+  pulseKeyFlashUntilMs = now + 260;
+  if (wsClient.isOpen) {
+    wsClient.sendAbility('radar_pulse');
+  }
+}
 
 function triggerReset(): void {
   const now = performance.now();
   latestCollisionRisk = 0.0;
   framePacer.clear();
   radarPass.clear();
+  hud.clearError();
+  hud.hideSettlement();
   cameraCtrl.resetAll(now);
+  const eventId = wsClient.nextEventId();
   wsClient.sendMsgpack({
     type: 'reset',
-    event_id: wsClient.nextEventId(),
-    reason: 'user_key_r',
+    event_id: eventId,
+    reason: 'user_reset',
   });
+}
+
+async function deploySelectedLevel(level: LevelSummary, chassis: CockpitVariant): Promise<void> {
+  if (chassis !== foregroundPass.activeVariant) {
+    await foregroundPass.loadVariant(chassis);
+  }
+  let firstFrameBytes: Uint8Array | null = null;
+  try {
+    const resp = await fetch(level.preview);
+    if (resp.ok) {
+      const buf = await resp.arrayBuffer();
+      firstFrameBytes = new Uint8Array(buf);
+      // Also preview the crisp level image immediately while waiting for WS frames
+      if (params.get('preview_bg')) {
+        await loadPreviewBackdrop(level.preview);
+      }
+    }
+  } catch (err) {
+    console.warn('[main] Could not fetch level first_frame bytes:', err);
+  }
+  wsClient.setLevelConfig(level.id, level.prompt, firstFrameBytes);
+  framePacer.clear();
+  radarPass.clear();
+  hud.clearError();
+  hud.hideSettlement();
+  wsClient.connect();
+  syncAllToggles();
 }
 
 const hud = new HUDController(defaultWsUrl, {
   onConnectUrl: (url) => {
-    hud.clearError();
     framePacer.clear();
     radarPass.clear();
-    cameraCtrl.resetAll(performance.now());
+    hud.clearError();
+    hud.hideSettlement();
     wsClient.connect(url);
   },
   onToggleMode: () => {
     cameraCtrl.mode = cameraCtrl.mode === 'se3_pose' ? 'camera_actions' : 'se3_pose';
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
+    syncAllToggles();
   },
   onToggleCas: () => {
-    backgroundPass.casStrength = backgroundPass.casStrength > 0.01 ? 0.0 : 0.65;
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
+    backgroundPass.cycleCasMode();
+    syncAllToggles();
   },
   onToggleCockpit: () => {
     foregroundPass.visible = !foregroundPass.visible;
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
+    syncAllToggles();
   },
+  onCycleChassis: () => {
+    foregroundPass.cycleVariant();
+    setTimeout(syncAllToggles, 250);
+    syncAllToggles();
+  },
+  onCycleLighting: () => {
+    foregroundPass.cycleLightingMode();
+    syncAllToggles();
+  },
+  onTriggerScan: () => triggerScanPulse(),
   onReset: () => triggerReset(),
+  onDeployLevel: (lvl, chassis) => {
+    void deploySelectedLevel(lvl, chassis);
+  },
+  onFreeRoam: () => {
+    if (wsClient.isOpen) {
+      wsClient.sendAbility('free_roam');
+    }
+  },
 });
+
+if (params.get('hud') === 'expanded') {
+  hud.toggleDrawer(true);
+}
+syncAllToggles();
 
 const wsClient = new RealtimeWsClient(defaultWsUrl, {
   onStatusChange: (status, detail) => hud.setStatus(status, detail),
   onHealth: (health, err) => hud.setHealth(health, err),
   onReady: (msg) => {
     hud.clearError();
-    backgroundPass.setVideoResolution(msg.width, msg.height);
-    cameraCtrl.startCalibration(performance.now());
+    framePacer.setTargetFps(msg.fps || 16);
+    backgroundPass.setVideoResolution(msg.width || 832, msg.height || 464);
+    cameraCtrl.resetAll(performance.now());
   },
-  onError: (msg) => {
-    hud.showError(msg.code, msg.message);
-  },
+  onError: (msg) => hud.showError(msg.code, msg.message),
   onFrame: (msg) => {
+    if (params.get('preview_bg')) return; // Keep static preview backdrop during lighting inspection
     framePacer.enqueueEncoded({
       imageBytes: msg.image_bytes,
       format: msg.format || 'webp',
       frameId: msg.frame_id,
       ackEventId: msg.ack_event_id ?? 0,
       poseC2W: msg.pose_c2w,
-      chunkGenMs: msg.telemetry?.chunk_gen_ms ?? 0,
-      encodeMs: msg.telemetry?.encode_ms ?? 0,
+      chunkGenMs: msg.telemetry?.chunk_gen_ms,
+      encodeMs: msg.telemetry?.encode_ms,
     });
   },
   onMapUpdate: (msg) => {
-    latestCollisionRisk = THREE.MathUtils.clamp(Number(msg.collision_risk ?? 0), 0, 1);
+    latestCollisionRisk = Number(msg.collision_risk ?? 0);
     radarPass.ingestMapUpdate(msg);
     hud.updateMapTelemetry(msg);
   },
-  onGameState: (_msg) => {
-    // Reserved for Member C closed-loop HUD fields
+  onGameState: (msg) => {
+    hud.updateGameState(msg);
   },
 });
 
+// Load Blender-rendered 5-level catalog for the deployment modal
+fetch('/levels/index.json')
+  .then((r) => (r.ok ? r.json() : []))
+  .then((levels: LevelSummary[]) => {
+    if (Array.isArray(levels) && levels.length > 0) {
+      hud.setLevels(levels);
+      if (params.get('levels') === '1') {
+        hud.setMissionModalOpen(true);
+      }
+    }
+  })
+  .catch(() => {});
+
+// Optional static photorealistic first-frame backdrop (`?preview_bg=/levels/level_01_dusk_ruins.png`)
+// Allows offline visual comparison of 16x9 light coupling & CAS split-screen against Blender Cycles renders.
+async function loadPreviewBackdrop(url: string): Promise<void> {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return;
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    backgroundPass.setVideoResolution(bmp.width, bmp.height);
+    backgroundPass.texture.image = bmp;
+    backgroundPass.texture.needsUpdate = true;
+    previewHasStaticFrame = true;
+    // Pump light sampler so EMA settles immediately on the chosen backdrop
+    for (let i = 0; i < 18; i++) {
+      lightSampler.sampleIfDue(bmp, 1);
+    }
+  } catch (err) {
+    console.warn('[main] preview_bg load failed:', err);
+  }
+}
+
+const previewBgUrl = params.get('preview_bg');
+if (previewBgUrl) {
+  void loadPreviewBackdrop(previewBgUrl);
+}
+
+// Optional synthetic state injection via URL for reproducible automated UI inspection (`?demo_risk=0.82`)
+const demoRiskParam = params.get('demo_risk');
+if (demoRiskParam !== null) {
+  const r = Number(demoRiskParam);
+  if (Number.isFinite(r)) {
+    latestCollisionRisk = Math.max(0, Math.min(1, r));
+  }
+}
+
+const MOVEMENT_KEYS = new Set([
+  'W',
+  'A',
+  'S',
+  'D',
+  'Q',
+  'E',
+  'SHIFT',
+  'J',
+  'L',
+  'I',
+  'K',
+  'ARROWLEFT',
+  'ARROWRIGHT',
+  'ARROWUP',
+  'ARROWDOWN',
+]);
+
 function sendControlNow(nowMs: number): void {
-  if (!wsClient.isOpen) return;
-  const pkt = cameraCtrl.buildEventMessage(() => wsClient.nextEventId(), nowMs);
-  if (pkt) {
-    wsClient.sendMsgpack(pkt);
-    lastControlSendMs = nowMs;
+  if (!wsClient.isOpen || cameraCtrl.isCalibrating(nowMs)) return;
+  const payload = cameraCtrl.buildEventMessage(() => wsClient.nextEventId(), nowMs);
+  if (payload) {
+    wsClient.sendMsgpack(payload);
   }
 }
 
 canvas.addEventListener('click', () => {
+  if (hud.isModalOpen()) return;
   if (document.pointerLockElement !== canvas) {
     canvas.requestPointerLock();
   }
 });
 
 document.addEventListener('pointerlockchange', () => {
-  hud.setPointerLocked(document.pointerLockElement === canvas);
+  const locked = document.pointerLockElement === canvas;
+  hud.setPointerLocked(locked);
+  if (!locked) {
+    cameraCtrl.clearInputs();
+  }
 });
 
-document.addEventListener('mousemove', (ev) => {
+document.addEventListener('mousemove', (ev: MouseEvent) => {
   if (document.pointerLockElement !== canvas) return;
   cameraCtrl.accumulateMouse(ev.movementX, ev.movementY, performance.now());
 });
 
-window.addEventListener('blur', () => {
-  cameraCtrl.clearInputs();
-});
-
-window.addEventListener('keydown', (ev) => {
-  if (document.activeElement instanceof HTMLInputElement) return;
+window.addEventListener('keydown', (ev: KeyboardEvent) => {
+  if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+  const code = ev.code;
   const key = ev.key.toUpperCase();
 
-  if (key === 'M') {
-    cameraCtrl.mode = cameraCtrl.mode === 'se3_pose' ? 'camera_actions' : 'se3_pose';
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
-    return;
-  }
-  if (key === 'C') {
-    backgroundPass.casStrength = backgroundPass.casStrength > 0.01 ? 0.0 : 0.65;
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
-    return;
-  }
-  if (key === 'F') {
-    foregroundPass.visible = !foregroundPass.visible;
-    hud.syncToggles(cameraCtrl.mode, backgroundPass.casStrength > 0.01, foregroundPass.visible);
+  if (code === 'Space') {
+    ev.preventDefault();
+    if (!ev.repeat && !hud.isModalOpen()) triggerScanPulse();
     return;
   }
   if (key === 'R') {
-    triggerReset();
+    if (!ev.repeat) triggerReset();
+    return;
+  }
+  if (key === 'H' || code === 'Tab') {
+    ev.preventDefault();
+    if (!ev.repeat) hud.toggleDrawer();
+    return;
+  }
+  if (key === 'G') {
+    if (!ev.repeat) hud.setMissionModalOpen(!hud.isModalOpen());
+    return;
+  }
+  if (key === 'T') {
+    if (!ev.repeat) {
+      foregroundPass.cycleVariant();
+      setTimeout(syncAllToggles, 250);
+      syncAllToggles();
+    }
+    return;
+  }
+  if (key === 'L') {
+    if (!ev.repeat) {
+      foregroundPass.cycleLightingMode();
+      syncAllToggles();
+    }
+    return;
+  }
+  if (key === 'C') {
+    if (!ev.repeat) {
+      backgroundPass.casMode = backgroundPass.casMode === 'off' ? 'on' : 'off';
+      syncAllToggles();
+    }
+    return;
+  }
+  if (key === 'V') {
+    if (!ev.repeat) {
+      backgroundPass.casMode = backgroundPass.casMode === 'split' ? 'on' : 'split';
+      syncAllToggles();
+    }
+    return;
+  }
+  if (key === 'M') {
+    if (!ev.repeat) {
+      cameraCtrl.mode = cameraCtrl.mode === 'se3_pose' ? 'camera_actions' : 'se3_pose';
+      syncAllToggles();
+    }
+    return;
+  }
+  if (key === 'F') {
+    if (!ev.repeat) {
+      foregroundPass.visible = !foregroundPass.visible;
+      syncAllToggles();
+    }
     return;
   }
 
-  if (cameraCtrl.handleKeyDown(key)) {
+  if (hud.isModalOpen()) return;
+  if (MOVEMENT_KEYS.has(key) && cameraCtrl.handleKeyDown(key) && !ev.repeat) {
     sendControlNow(performance.now());
   }
 });
 
-window.addEventListener('keyup', (ev) => {
-  if (document.activeElement instanceof HTMLInputElement) return;
+window.addEventListener('keyup', (ev: KeyboardEvent) => {
+  if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
   const key = ev.key.toUpperCase();
-  if (cameraCtrl.handleKeyUp(key)) {
+  if (MOVEMENT_KEYS.has(key) && cameraCtrl.handleKeyUp(key)) {
     sendControlNow(performance.now());
   }
 });
@@ -189,7 +394,6 @@ window.addEventListener('resize', () => {
   foregroundPass.setViewportSize(w, h);
 });
 
-hud.syncToggles(cameraCtrl.mode, true, true);
 wsClient.connect(defaultWsUrl);
 
 function animate(nowMs: number): void {
@@ -198,8 +402,8 @@ function animate(nowMs: number): void {
   lastTickMs = nowMs;
 
   renderFrameCount += 1;
-  if (nowMs - renderFpsTimerMs >= 1000) {
-    measuredRenderFps = renderFrameCount;
+  if (nowMs - renderFpsTimerMs >= 500) {
+    measuredRenderFps = Math.round((renderFrameCount * 1000) / (nowMs - renderFpsTimerMs));
     renderFrameCount = 0;
     renderFpsTimerMs = nowMs;
   }
@@ -211,35 +415,45 @@ function animate(nowMs: number): void {
   }
 
   cameraCtrl.step(dtSec, nowMs);
+  const motion = cameraCtrl.motionRates;
   const isMoving =
     cameraCtrl.activeKeys.size > 0 ||
-    Math.abs(cameraCtrl.motionRates.dyaw) > 1e-3 ||
-    Math.abs(cameraCtrl.motionRates.dpitch) > 1e-3;
-  if ((isMoving || cameraCtrl.isDirty) && nowMs - lastControlSendMs >= 95) {
+    cameraCtrl.isDirty ||
+    Math.abs(motion.dyaw) > 0.01 ||
+    Math.abs(motion.dpitch) > 0.01;
+  if (isMoving && nowMs - lastControlSendMs >= 95) {
+    lastControlSendMs = nowMs;
     sendControlNow(nowMs);
   }
+
+  const scanElapsed = nowMs - scanPulseStartedMs;
+  const scanPulse =
+    scanElapsed >= 0 && scanElapsed <= SCAN_PULSE_DURATION_MS ? scanElapsed / SCAN_PULSE_DURATION_MS : 0.0;
 
   const deltaR = cameraCtrl.computeResidualRotation(paced.ackEventId, paced.poseC2W, nowMs);
   backgroundPass.update({
     deltaR,
-    hasFrame: paced.bitmap !== null,
+    hasFrame: previewHasStaticFrame || framePacer.hasDisplayedFrame,
     collisionRisk: latestCollisionRisk,
-    timeSec: nowMs * 0.001,
+    scanPulse,
+    timeSec: nowMs / 1000,
   });
 
   if (foregroundPass.visible) {
     foregroundPass.update({
       dtSec,
-      timeSec: nowMs * 0.001,
-      motion: cameraCtrl.motionRates,
+      timeSec: nowMs / 1000,
+      motion,
       collisionRisk: latestCollisionRisk,
+      scanPulse,
       lights: lightSampler,
     });
   }
 
-  // 先把 3D 雷达渲染到离屏 RenderTarget，再画主场景，这样中控屏能采样到最新一帧
+  // Pass 0: Render 3D point-cloud radar to offscreen WebGLRenderTarget before drawing cockpit
   radarPass.renderToTarget(renderer, dtSec);
 
+  // Pass 1 (Neural BG + Homography + CAS) + Pass 2 (Depth-isolated Titanfall 2 PBR Cockpit)
   renderer.setRenderTarget(null);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   renderer.clear();
@@ -260,6 +474,11 @@ function animate(nowMs: number): void {
     ackRttMs: cameraCtrl.ackRttMs,
     calibratingRemainSec: cameraCtrl.calibrationRemainingSeconds(nowMs),
     activeKeys: cameraCtrl.activeKeys,
+    yawRad: cameraCtrl.yaw,
+    lookRateX: motion.dyaw,
+    lookRateY: motion.dpitch,
+    pulseActive: nowMs < pulseKeyFlashUntilMs,
+    modelLabel: foregroundPass.loadedLabel,
   });
 }
 

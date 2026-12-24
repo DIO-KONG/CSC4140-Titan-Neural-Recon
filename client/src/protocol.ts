@@ -7,11 +7,23 @@
  */
 
 export type ControlMode = 'se3_pose' | 'camera_actions';
+export type LightingMode = 'hybrid' | 'coupled' | 'builtin';
+export type CasMode = 'on' | 'split' | 'off';
+export type CockpitVariant = 'vanguard' | 'imc_heavy' | 'procedural';
+
+export interface LevelSummary {
+  id: string;
+  title: string;
+  subtitle: string;
+  preview: string;
+  prompt: string;
+}
 
 export interface InitMsg {
   type: 'init';
   session_id: string;
   prompt: string;
+  first_frame?: Uint8Array;
   size: string;
   fps: number;
   num_frames: number;
@@ -41,6 +53,19 @@ export interface SE3PoseEventMsg {
   payload: {
     poses_c2w: number[][][];
     intrinsics: [number, number, number, number];
+    client_ts_ms: number;
+  };
+}
+
+export interface CompositeInputEventMsg {
+  type: 'event';
+  kind: 'composite_input';
+  event_id: number;
+  payload: {
+    input_types: string[];
+    ability?: string;
+    prompt?: string;
+    camera_actions?: string[][];
     client_ts_ms: number;
   };
 }
@@ -108,15 +133,22 @@ export interface MapUpdateMsg {
 
 export interface GameStateMsg {
   type: 'game_state';
-  status: string;
+  status: 'playing' | 'won' | 'lost' | string;
   hp: number;
+  hp_max?: number;
   score: number;
   artifacts_found: number;
   artifacts_total: number;
+  explored_ratio?: number;
   time_remaining_s: number;
+  scan_cooldown_s?: number;
   active_event: string;
   vlm_label?: string;
   vlm_confidence?: number;
+  stage_idx?: number;
+  free_roam?: boolean;
+  session_id?: string;
+  server_ts_ms?: number;
 }
 
 export type ServerMsg = ReadyMsg | ErrorMsg | FrameMsg | MapUpdateMsg | GameStateMsg;

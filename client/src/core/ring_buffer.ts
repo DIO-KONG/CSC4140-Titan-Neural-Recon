@@ -32,7 +32,7 @@ export interface PacedFrameItem {
 export class AsyncFramePacer {
   private readonly queue: PacedFrameItem[] = [];
   private readonly maxSize: number;
-  private readonly targetFps: number;
+  private targetFps: number;
   private decodeChain: Promise<void> = Promise.resolve();
   private epoch = 0;
 
@@ -78,6 +78,16 @@ export class AsyncFramePacer {
 
   public get activeFrameId(): number {
     return this.currentFrameId;
+  }
+
+  public get hasDisplayedFrame(): boolean {
+    return this.displayedBitmap !== null;
+  }
+
+  public setTargetFps(fps: number): void {
+    if (Number.isFinite(fps) && fps >= 1) {
+      this.targetFps = Math.min(60, fps);
+    }
   }
 
   public enqueueEncoded(params: {

@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import type { CasMode } from '../protocol.ts';
 
 /**
  * Fullscreen Neural Background Pass:
  *   1. Exact Fragment-Shader 2D Rotational Homography Latency Hiding
  *   2. Viewport Cover Aspect Preservation (Zero Stretch)
- *   3. 5-Tap AMD FidelityFX Contrast-Adaptive Sharpening (CAS)
+ *   3. 5-Tap AMD FidelityFX Contrast-Adaptive Sharpening (CAS) with Live Split-Screen Comparison
+ *   4. Diegetic Pulse-Scan Wave Ring & Collision Vignette Post-FX
  *
  * Mathematical Derivation:
  * - Source video texture has OpenCV pixel coordinates (u in [0,1] left->right, v in [0,1] top->bottom).
@@ -21,6 +23,28 @@ import * as THREE from 'three';
  * - Computing this warp per-fragment eliminates the diagonal interpolation fold caused by
  *   applying perspective homography only at the 4 vertices of a 2-triangle quad.
  */
+export function warpRayHomography(
+  cvU: number,
+  cvV: number,
+  deltaR: THREE.Matrix3,
+  texAspect = 832 / 464,
+  viewAspect = 832 / 464
+): { u: number; v: number; z: number } {
+  const fxTex = 0.5;
+  const fyTex = 0.5 * texAspect;
+  const coverScale = Math.max(viewAspect / texAspect, 1.0);
+  const fyView = fyTex * coverScale;
+  const fxView = fyView / viewAspect;
+
+  const ray = new THREE.Vector3((cvU - 0.5) / fxView, (cvV - 0.5) / fyView, 1.0).applyMatrix3(deltaR);
+  const invZ = 1.0 / Math.max(ray.z, 0.05);
+  return {
+    u: fxTex * ray.x * invZ + 0.5,
+    v: fyTex * ray.y * invZ + 0.5,
+    z: ray.z,
+  };
+}
+
 export class BackgroundPass {
   public readonly scene = new THREE.Scene();
   public readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -29,7 +53,8 @@ export class BackgroundPass {
 
   private texWidth = 832;
   private texHeight = 464;
-  public casStrength = 0.65;
+  public casMode: CasMode = 'on';
+  public casStrength = 0.72;
 
   constructor(viewWidth: number, viewHeight: number) {
     this.texture.flipY = false;
@@ -48,6 +73,8 @@ export class BackgroundPass {
         uTexAspect: { value: this.texWidth / this.texHeight },
         uViewAspect: { value: Math.max(0.2, viewWidth / Math.max(1, viewHeight)) },
         uCasStrength: { value: this.casStrength },
+        uCasSplit: { value: 0.0 },
+        uScanPulse: { value: 0.0 },
         uHasFrame: { value: 0.0 },
         uCollisionRisk: { value: 0.0 },
         uTime: { value: 0.0 },
@@ -66,6 +93,8 @@ export class BackgroundPass {
         uniform float uTexAspect;
         uniform float uViewAspect;
         uniform float uCasStrength;
+        uniform float uCasSplit;
+        uniform float uScanPulse;
         uniform float uHasFrame;
         uniform float uCollisionRisk;
         uniform float uTime;
@@ -93,10 +122,9 @@ export class BackgroundPass {
 
         void main() {
           if (uHasFrame < 0.5) {
-            // Clean dark standby grid backdrop prior to first decoded frame
             vec2 grid = abs(fract(vUv * vec2(16.0, 9.0) - 0.5) - 0.5) / max(fwidth(vUv * vec2(16.0, 9.0)), vec2(1e-4));
             float line = 1.0 - min(min(grid.x, grid.y), 1.0);
-            vec3 bg = mix(vec3(0.03, 0.045, 0.07), vec3(0.06, 0.14, 0.22), line * 0.35);
+            vec3 bg = mix(vec3(0.025, 0.04, 0.065), vec3(0.06, 0.16, 0.24), line * 0.35);
             gl_FragColor = vec4(bg, 1.0);
             return;
           }
@@ -117,21 +145,40 @@ export class BackgroundPass {
           float invZ = 1.0 / max(rayAck.z, 0.05);
           vec2 srcUv = vec2(fxTex * rayAck.x * invZ + 0.5, fyTex * rayAck.y * invZ + 0.5);
 
-          // Soft dark vignette fade outside valid texture bounds during extreme rotational warp
           vec2 edge = min(srcUv, 1.0 - srcUv);
           float validMask = smoothstep(-0.005, 0.02, min(edge.x, edge.y));
           vec2 clampedUv = clamp(srcUv, uTexelSize * 0.5, 1.0 - uTexelSize * 0.5);
 
-          vec3 col = sampleCas(uTexture, clampedUv, uTexelSize, uCasStrength);
+          // Split comparison: left half raw Bilinear, right half 5-tap AMD CAS
+          float effStrength = (uCasSplit > 0.5 && vUv.x < 0.5) ? 0.0 : uCasStrength;
+          vec3 col = sampleCas(uTexture, clampedUv, uTexelSize, effStrength);
           col *= mix(0.15, 1.0, validMask);
 
-          // Subtle edge-safe post FX: peripheral radial vignette + collision pulse
-          vec2 delta = vUv - vec2(0.5);
-          float dist = length(delta);
+          // Crisp divider line when CAS Split-Screen comparison is active
+          if (uCasSplit > 0.5) {
+            float divDist = abs(vUv.x - 0.5);
+            float divider = 1.0 - smoothstep(0.0008, 0.0022, divDist);
+            col = mix(col, vec3(0.22, 0.88, 0.98), divider * 0.85);
+          }
+
+          // Expanding tactical radar-pulse wave ring (uScanPulse in (0, 1])
+          vec2 aspectDelta = (vUv - vec2(0.5)) * vec2(uViewAspect, 1.0);
+          float radial = length(aspectDelta);
+          if (uScanPulse > 0.005 && uScanPulse < 0.995) {
+            float ringR = uScanPulse * 1.15;
+            float ringBand = 1.0 - smoothstep(0.01, 0.065, abs(radial - ringR));
+            float trail = (1.0 - smoothstep(0.0, 0.22, ringR - radial)) * step(radial, ringR);
+            float fade = (1.0 - uScanPulse);
+            vec3 scanTint = vec3(0.14, 0.90, 0.98);
+            col += scanTint * (ringBand * 0.55 + trail * 0.14) * fade;
+          }
+
+          // Subtle peripheral vignette + collision alert pulse
+          float dist = length(vUv - vec2(0.5));
           float vig = smoothstep(0.32, 0.85, dist);
-          float pulse = 0.85 + 0.15 * sin(uTime * 10.0);
-          vec3 alertTint = vec3(0.75, 0.06, 0.04) * pulse;
-          col = mix(col, alertTint, vig * clamp(uCollisionRisk, 0.0, 1.0) * 0.55);
+          float pulse = 0.82 + 0.18 * sin(uTime * 11.0);
+          vec3 alertTint = vec3(0.80, 0.06, 0.04) * pulse;
+          col = mix(col, alertTint, vig * clamp(uCollisionRisk, 0.0, 1.0) * 0.58);
 
           gl_FragColor = vec4(col, 1.0);
         }
@@ -140,6 +187,17 @@ export class BackgroundPass {
 
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.scene.add(quad);
+  }
+
+  public cycleCasMode(): CasMode {
+    if (this.casMode === 'on') {
+      this.casMode = 'split';
+    } else if (this.casMode === 'split') {
+      this.casMode = 'off';
+    } else {
+      this.casMode = 'on';
+    }
+    return this.casMode;
   }
 
   public setVideoResolution(width: number, height: number): void {
@@ -158,12 +216,15 @@ export class BackgroundPass {
     deltaR: THREE.Matrix3;
     hasFrame: boolean;
     collisionRisk: number;
+    scanPulse: number;
     timeSec: number;
   }): void {
     this.material.uniforms.uDeltaR.value.copy(params.deltaR);
     this.material.uniforms.uHasFrame.value = params.hasFrame ? 1.0 : 0.0;
     this.material.uniforms.uCollisionRisk.value = params.collisionRisk;
-    this.material.uniforms.uCasStrength.value = this.casStrength;
+    this.material.uniforms.uScanPulse.value = params.scanPulse;
+    this.material.uniforms.uCasStrength.value = this.casMode === 'off' ? 0.0 : this.casStrength;
+    this.material.uniforms.uCasSplit.value = this.casMode === 'split' ? 1.0 : 0.0;
     this.material.uniforms.uTime.value = params.timeSec;
   }
 }

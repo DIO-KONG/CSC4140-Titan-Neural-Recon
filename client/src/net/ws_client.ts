@@ -1,5 +1,6 @@
 import { decode, encode } from '@msgpack/msgpack';
 import type {
+  CompositeInputEventMsg,
   ErrorMsg,
   FrameMsg,
   GameStateMsg,
@@ -23,7 +24,8 @@ export interface WsCallbacks {
 /**
  * WebSocket + MessagePack client implementing docs/protocol.md (v0.2).
  *
- * Handles HTTP `/health` preflight probing, automatic `init` negotiation,
+ * Handles HTTP `/health` preflight probing, automatic `init` negotiation (including optional
+ * level `session_id` + 16:9 `first_frame` PNG upload), `composite_input` abilities,
  * explicit `error` reporting without deadlocking on `ready`, and monotonic `event_id` allocation.
  */
 export class RealtimeWsClient {
@@ -31,7 +33,10 @@ export class RealtimeWsClient {
   private wsUrl: string;
   private eventSeq = 0;
   private readonly callbacks: WsCallbacks;
-  private prompt = 'Ancient floating stone ruins above glowing clouds, crisp directional lighting.';
+  private sessionId = 'level_01_dusk_ruins';
+  private prompt =
+    'First-person view moving through an ancient alien sandstone canyon at golden dusk, weathered carved stone pillars with faint cyan energy runes flanking a clear rocky path, photorealistic game footage, no HUD.';
+  private firstFrameBytes: Uint8Array | null = null;
 
   constructor(initialUrl: string, callbacks: WsCallbacks) {
     this.wsUrl = initialUrl;
@@ -58,6 +63,28 @@ export class RealtimeWsClient {
     }
   }
 
+  public setLevelConfig(sessionId: string, prompt: string, firstFrameBytes: Uint8Array | null = null): void {
+    if (sessionId.trim()) this.sessionId = sessionId.trim();
+    if (prompt.trim()) this.prompt = prompt.trim();
+    this.firstFrameBytes = firstFrameBytes;
+  }
+
+  public sendAbility(ability: string): number {
+    const eventId = this.nextEventId();
+    const msg: CompositeInputEventMsg = {
+      type: 'event',
+      kind: 'composite_input',
+      event_id: eventId,
+      payload: {
+        input_types: ['ability'],
+        ability,
+        client_ts_ms: Date.now(),
+      },
+    };
+    this.sendMsgpack(msg);
+    return eventId;
+  }
+
   public connect(newUrl?: string): void {
     if (newUrl && newUrl.trim().length > 0) {
       this.wsUrl = newUrl.trim();
@@ -72,11 +99,12 @@ export class RealtimeWsClient {
 
     sock.onopen = () => {
       if (this.ws !== sock) return;
-      this.callbacks.onStatusChange('NEGOTIATING', 'Sending v0.2 init');
+      this.callbacks.onStatusChange('NEGOTIATING', `Sending v0.2 init (${this.sessionId})`);
       const initMsg: InitMsg = {
         type: 'init',
-        session_id: 'csc4140_client',
+        session_id: this.sessionId,
         prompt: this.prompt,
+        ...(this.firstFrameBytes ? { first_frame: this.firstFrameBytes } : {}),
         size: '832x464',
         fps: 16,
         num_frames: 16,

@@ -1,56 +1,120 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { CockpitVariant, LightingMode } from '../protocol.ts';
 import type { BackgroundLightSampler } from './light_sampler.ts';
 
 /**
- * Camera-Space 3D Mech Cockpit Foreground Pass (`vFOV = 58.7 deg`).
+ * Camera-Space 3D Titanfall 2 Mech Cockpit Foreground Pass (`vFOV = 58.7 deg`).
  *
  * CG Architecture & Mathematical Rationale:
- * - Rendered strictly in camera-local space after clearing only the depth buffer
- *   (`renderer.clearDepth()`), cleanly bypassing `LingBot-World`'s lack of per-frame
- *   Z-buffer and Action-Geometry Slip.
- * - Armored left/right A-pillars, upper visor brow, and lower console frame the outer
- *   edges of the viewport, naturally masking rotational Homography edge artifacts while
- *   keeping the central 75%+ play window unobstructed.
- * - Custom GLSL Surface Shader implements:
- *     1. Coupled hemisphere ambient irradiance (`mix(uGroundColor, uSkyColor, N.y * 0.5 + 0.5)`),
- *     2. Built-in cockpit interior fill light (`uFillColor * uFillIntensity`) as a dark-scene fallback,
- *     3. Key-light Lambert diffuse + Blinn-Phong specular highlight (`H = normalize(L + V)`),
- *     4. Schlick-approximated Fresnel rim glow (`F0 + (1 - F0) * (1 - max(N·V, 0))^4`)
- *        modulated by `uCollisionRisk`.
+ * - Rendered strictly in camera-local space after `renderer.clearDepth()`, cleanly bypassing
+ *   `LingBot-World`'s lack of per-frame Z-buffer and Action-Geometry Slip.
+ * - Supports asynchronous loading of Draco-compressed glTF 2.0 `.glb` Titanfall 2 cockpits:
+ *     1. `vanguard`  (`/models/titan_cockpit_vanguard.glb`  — BT-7274 open panoramic recon),
+ *     2. `imc_heavy` (`/models/titan_cockpit_imc_heavy.glb` — IMC heavy armored canopy),
+ *     3. `procedural` (lightweight built-in GLSL fallback — zero black frames during initial fetch).
+ * - Runtime PBR Lighting Rig supports 3 live comparison modes (`[L]`):
+ *     * `hybrid`  (default): 16x9 real-time background Hemisphere + Directional key-light coupling
+ *                            combined with subtle built-in cockpit interior fill fallback;
+ *     * `coupled`: pure background white-balance & directional key-light coupling;
+ *     * `builtin`: fixed cockpit interior lighting (ablation control).
+ *   Paired with a `PMREMGenerator` `RoomEnvironment` IBL map so brushed metallic titanium surfaces
+ *   exhibit crisp physically-based specular highlights instead of going dark.
  * - Two-timescale diegetic latency masking:
- *     * Control stick (`k = 22 s^-1`, tau ~= 45 ms) & attitude indicator (`k = 18 s^-1`) react
- *       immediately to player input;
- *     * Heavy mech chassis (`k = 4.2 s^-1`, tau ~= 240 ms) follows with hydraulic lag to mask
- *       1.0–1.5 s causal world-model round-trip latency.
- * - Three.js camera space: +X right, +Y up, -Z forward.
- *     Pitching stick forward (-Z) => negative rotation.x; tilting right (+X) => negative rotation.z.
- * - Center-console circular/fan radar screen samples `RadarPass`'s offscreen `WebGLRenderTarget`.
+ *     * Right-hand `Joystick_Pivot` (`k = 22 s^-1`, tau ~= 45 ms) & left-hand `Throttle_Pivot`
+ *       (`k = 18 s^-1`) react immediately to player input;
+ *     * Heavy mech chassis `root` (`k = 4.2 s^-1`, tau ~= 240 ms) follows with hydraulic lag
+ *       to naturally absorb 1.0–1.5 s causal world-model latency.
+ * - Center-console `Radar_Screen_Mount` plane binds `RadarPass`'s offscreen `WebGLRenderTarget`
+ *   through a custom circular/fan tactical radar GLSL shader with scan-pulse & collision red rim.
  */
+
+export const COCKPIT_MODEL_URLS: Record<Exclude<CockpitVariant, 'procedural'>, string> = {
+  vanguard: '/models/titan_cockpit_vanguard.glb',
+  imc_heavy: '/models/titan_cockpit_imc_heavy.glb',
+};
+
+interface BoundGlbRig {
+  group: THREE.Group;
+  joystickPivot: THREE.Object3D | null;
+  joystickBaseRot: THREE.Euler;
+  throttlePivot: THREE.Object3D | null;
+  throttleBaseRot: THREE.Euler;
+  statusMaterials: THREE.MeshStandardMaterial[];
+}
+
 export class CockpitForegroundPass {
   public readonly scene = new THREE.Scene();
   public readonly camera: THREE.PerspectiveCamera;
   public readonly root = new THREE.Group();
   public visible = true;
+  public lightingMode: LightingMode = 'hybrid';
+  public activeVariant: CockpitVariant = 'vanguard';
+  public customModelUrl: string | null = null;
+  public loadedLabel = 'procedural (loading GLB...)';
 
+  private readonly proceduralGroup = new THREE.Group();
+  private readonly glbHolder = new THREE.Group();
+  private readonly glbCache = new Map<string, BoundGlbRig>();
+  private activeRig: BoundGlbRig | null = null;
+  private loadGeneration = 0;
+
+  private readonly gltfLoader: GLTFLoader;
+  private readonly dracoLoader: DRACOLoader;
+
+  // PBR lights for loaded Titanfall 2 `.glb` cockpits
+  private readonly coupledHemi = new THREE.HemisphereLight(0x8bb4e8, 0x3b3344, 1.35);
+  private readonly coupledKey = new THREE.DirectionalLight(0xfff1dc, 2.2);
+  private readonly builtinFill = new THREE.PointLight(0x52b6ff, 1.15, 6.0, 1.4);
+  private readonly builtinRim = new THREE.DirectionalLight(0x88c4ff, 0.75);
+  private readonly alertLight = new THREE.PointLight(0xff2211, 0.0, 4.5, 1.5);
+
+  // Fallback procedural shader materials + shared embedded Radar screen GLSL material
   private readonly armorMat: THREE.ShaderMaterial;
   private readonly darkTrimMat: THREE.ShaderMaterial;
   private readonly statusMat: THREE.ShaderMaterial;
   private readonly radarScreenMat: THREE.ShaderMaterial;
-
-  private readonly controlStickPivot = new THREE.Group();
-  private readonly attitudeNeedle = new THREE.Group();
+  private readonly fallbackStickPivot = new THREE.Group();
 
   private swayPos = new THREE.Vector3();
   private swayRot = new THREE.Vector3();
   private readonly tmpChassisPos = new THREE.Vector3();
   private readonly tmpChassisRot = new THREE.Vector3();
+  private readonly tmpAlertColor = new THREE.Color();
+  private readonly safeLedColor = new THREE.Color(0x22e8f5);
+  private readonly warnLedColor = new THREE.Color(0xffa61a);
+  private readonly dangerLedColor = new THREE.Color(0xff221c);
+
   private stickTilt = new THREE.Vector2();
-  private attitudeYaw = 0;
-  private attitudePitch = 0;
+  private throttleTilt = 0;
   private bobPhase = 0;
 
-  constructor(viewWidth: number, viewHeight: number) {
-    this.camera = new THREE.PerspectiveCamera(58.7, viewWidth / Math.max(1, viewHeight), 0.05, 20.0);
+  constructor(viewWidth: number, viewHeight: number, renderer?: THREE.WebGLRenderer) {
+    this.camera = new THREE.PerspectiveCamera(58.7, viewWidth / Math.max(1, viewHeight), 0.04, 20.0);
+
+    // Offline Draco + glTF 2.0 loader
+    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader.setDecoderPath('/draco/');
+    this.gltfLoader = new GLTFLoader();
+    this.gltfLoader.setDRACOLoader(this.dracoLoader);
+
+    // Studio IBL environment so high-metallic titanium surfaces catch crisp specular reflections
+    if (renderer) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environment = envTex;
+      this.scene.environmentIntensity = 0.58;
+      pmrem.dispose();
+    }
+
+    // Lighting rig in camera space (+X right, +Y up, -Z forward)
+    this.coupledKey.position.set(0.7, 1.4, 1.0);
+    this.builtinFill.position.set(0.0, 0.18, -0.35);
+    this.builtinRim.position.set(-0.6, 0.9, 0.8);
+    this.alertLight.position.set(0.0, -0.15, -0.55);
+    this.scene.add(this.coupledHemi, this.coupledKey, this.builtinFill, this.builtinRim, this.alertLight);
 
     const makeArmorShader = (baseRgb: [number, number, number], roughness: number, f0: number) =>
       new THREE.ShaderMaterial({
@@ -87,7 +151,6 @@ export class CockpitForegroundPass {
           uniform float uRoughness;
           uniform float uFresnelF0;
           uniform float uCollisionRisk;
-
           varying vec3 vNormalView;
           varying vec3 vViewPos;
 
@@ -96,22 +159,17 @@ export class CockpitForegroundPass {
             vec3 V = normalize(vViewPos);
             vec3 L = normalize(uKeyDir);
             vec3 H = normalize(L + V);
-
             float hemiT = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 ambient = mix(uGroundColor, uSkyColor, hemiT) * uBaseColor * 0.65;
             vec3 fill = uFillColor * uBaseColor * uFillIntensity;
-
             float ndotl = max(dot(N, L), 0.0);
             vec3 diffuse = uBaseColor * uKeyColor * ndotl * 0.72;
-
             float shininess = mix(96.0, 16.0, clamp(uRoughness, 0.0, 1.0));
             float specPow = pow(max(dot(N, H), 0.0), shininess);
             vec3 specular = uKeyColor * specPow * mix(0.45, 0.12, uRoughness);
-
             float fresnel = uFresnelF0 + (1.0 - uFresnelF0) * pow(1.0 - max(dot(N, V), 0.0), 4.0);
             vec3 alertTint = vec3(1.0, 0.18, 0.08) * clamp(uCollisionRisk, 0.0, 1.0) * 0.55;
             vec3 rim = (uSkyColor * 0.35 + alertTint) * fresnel;
-
             vec3 finalCol = ambient + fill + diffuse + specular + rim;
             gl_FragColor = vec4(pow(max(finalCol, 0.0), vec3(1.0 / 2.2)), 1.0);
           }
@@ -142,11 +200,14 @@ export class CockpitForegroundPass {
       `,
     });
 
+    // Shared tactical center-console 3D radar display ShaderMaterial (mounted inside GLB `Radar_Screen_Mount`)
     this.radarScreenMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
       uniforms: {
         uRadarTex: { value: null as THREE.Texture | null },
         uHasRadar: { value: 0.0 },
         uCollisionRisk: { value: 0.0 },
+        uScanPulse: { value: 0.0 },
         uTime: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -160,165 +221,217 @@ export class CockpitForegroundPass {
         uniform sampler2D uRadarTex;
         uniform float uHasRadar;
         uniform float uCollisionRisk;
+        uniform float uScanPulse;
         uniform float uTime;
         varying vec2 vUv;
 
         void main() {
           vec2 centered = vUv - vec2(0.5);
           float r = length(centered) * 2.0;
-          if (r > 0.98) discard;
 
-          // Forward-up fan wedge (top of screen); keep edge0 < edge1 per GLSL ES spec
+          // Subtle dark LCD housing border outside circular radar bezel
+          vec3 bezelBg = vec3(0.012, 0.025, 0.04);
+          if (r > 0.97) {
+            gl_FragColor = vec4(bezelBg, 1.0);
+            return;
+          }
+
+          // Forward-up fan wedge (top of radar screen); edge0 < edge1 per GLSL ES spec
           float ang = atan(centered.x, centered.y);
-          float wedge = 1.0 - smoothstep(0.85, 1.15, abs(ang));
+          float wedge = 1.0 - smoothstep(0.82, 1.16, abs(ang));
 
-          vec3 base = vec3(0.02, 0.06, 0.09);
+          vec3 base = vec3(0.018, 0.055, 0.088);
           vec3 col = base;
 
           if (uHasRadar > 0.5) {
             vec3 tex = texture2D(uRadarTex, vUv).rgb;
-            col = mix(base, tex, 0.85 + 0.15 * wedge);
-          } else {
-            float grid = step(0.94, fract(vUv.x * 16.0)) + step(0.94, fract(vUv.y * 16.0));
-            col += vec3(0.02, 0.18, 0.16) * clamp(grid, 0.0, 1.0);
+            col = mix(base, tex, 0.88 + 0.12 * wedge);
           }
 
-          float sweep = 0.5 + 0.5 * sin(ang * 2.0 - uTime * 2.4);
-          col += vec3(0.05, 0.35, 0.28) * sweep * wedge * 0.22;
+          // Subtle tactical range rings + crosshair + fan sweep
+          float ring1 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.36));
+          float ring2 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.72));
+          float crossH = 1.0 - smoothstep(0.004, 0.012, abs(centered.y));
+          float crossV = 1.0 - smoothstep(0.004, 0.012, abs(centered.x));
+          col += vec3(0.06, 0.42, 0.48) * max(max(ring1, ring2), max(crossH, crossV) * 0.45) * 0.45;
+
+          float sweep = 0.5 + 0.5 * sin(ang * 2.0 - uTime * 2.6);
+          col += vec3(0.04, 0.34, 0.30) * sweep * wedge * 0.20;
+
+          // Active [SPACE] scan pulse wave expanding inside radar display
+          if (uScanPulse > 0.005 && uScanPulse < 0.995) {
+            float pulseBand = 1.0 - smoothstep(0.02, 0.09, abs(r - uScanPulse));
+            col += vec3(0.20, 0.96, 1.0) * pulseBand * (1.0 - uScanPulse) * 0.85;
+          }
 
           float danger = clamp(uCollisionRisk, 0.0, 1.0);
-          float rim = smoothstep(0.82, 0.98, r);
-          col = mix(col, vec3(1.0, 0.18, 0.10), rim * (0.35 + 0.65 * danger));
+          float rim = smoothstep(0.84, 0.97, r);
+          col = mix(col, vec3(1.0, 0.18, 0.10), rim * (0.18 + 0.82 * danger));
+          col += vec3(0.14, 0.82, 0.92) * smoothstep(0.92, 0.955, r) * (1.0 - smoothstep(0.955, 0.975, r));
 
-          col += vec3(0.10, 0.75, 0.80) * smoothstep(0.92, 0.96, r) * (1.0 - smoothstep(0.96, 0.99, r));
-          gl_FragColor = vec4(col, 1.0);
+          // Subtle scanline texture
+          float scanline = 0.94 + 0.06 * sin(vUv.y * 180.0);
+          gl_FragColor = vec4(col * scanline, 1.0);
         }
       `,
     });
 
-    this.buildCockpitGeometry();
-    this.buildControlStick();
-    this.buildAttitudeIndicator();
-    this.buildConsoleRadarScreen();
+    this.buildProceduralFallback();
+    this.root.add(this.proceduralGroup);
+    this.root.add(this.glbHolder);
     this.scene.add(this.root);
   }
 
-  private buildCockpitGeometry(): void {
+  private buildProceduralFallback(): void {
     for (const side of [-1, 1]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 0.22), this.armorMat);
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.75, 0.20), this.armorMat);
       pillar.position.set(side * 1.12, -0.02, -1.28);
       pillar.rotation.z = side * -0.14;
       pillar.rotation.y = side * -0.32;
-      this.root.add(pillar);
-
-      const innerTrim = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1.68, 0.12), this.darkTrimMat);
-      innerTrim.position.set(side * 1.02, -0.02, -1.22);
-      innerTrim.rotation.z = side * -0.14;
-      innerTrim.rotation.y = side * -0.25;
-      this.root.add(innerTrim);
-
-      const statusStrip = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.48, 0.02), this.statusMat);
-      statusStrip.position.set(side * 0.99, -0.08, -1.16);
-      statusStrip.rotation.z = side * -0.14;
-      statusStrip.rotation.y = side * -0.25;
-      this.root.add(statusStrip);
-
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.22), this.armorMat);
-      strut.position.set(side * 0.72, -0.58, -1.22);
-      strut.rotation.z = side * 0.28;
-      strut.rotation.y = side * -0.18;
-      this.root.add(strut);
+      this.proceduralGroup.add(pillar);
     }
-
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.14, 0.26), this.armorMat);
-    brow.position.set(0, 0.71, -1.28);
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.12, 0.24), this.armorMat);
+    brow.position.set(0, 0.72, -1.28);
     brow.rotation.x = 0.22;
-    this.root.add(brow);
+    this.proceduralGroup.add(brow);
 
-    const browCenterPod = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.09, 0.18), this.darkTrimMat);
-    browCenterPod.position.set(0, 0.65, -1.20);
-    browCenterPod.rotation.x = 0.25;
-    this.root.add(browCenterPod);
-
-    const lowerDash = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.19, 0.34), this.armorMat);
+    const lowerDash = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.18, 0.32), this.armorMat);
     lowerDash.position.set(0, -0.66, -1.18);
     lowerDash.rotation.x = -0.35;
-    this.root.add(lowerDash);
+    this.proceduralGroup.add(lowerDash);
 
-    const consoleBezel = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.08, 0.16), this.darkTrimMat);
-    consoleBezel.position.set(0, -0.57, -1.10);
-    consoleBezel.rotation.x = -0.45;
-    this.root.add(consoleBezel);
-
-    const dashTelemetryBar = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.014, 0.02), this.statusMat);
-    dashTelemetryBar.position.set(0, -0.545, -1.03);
-    dashTelemetryBar.rotation.x = -0.45;
-    this.root.add(dashTelemetryBar);
-
-    const radarBezel = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.025), this.darkTrimMat);
-    radarBezel.position.set(0, -0.42, -1.015);
-    radarBezel.rotation.x = -0.28;
-    this.root.add(radarBezel);
-  }
-
-  private buildControlStick(): void {
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.06, 16), this.darkTrimMat);
-    pedestal.position.set(0.34, -0.46, -0.95);
-    pedestal.rotation.x = -0.35;
-    this.root.add(pedestal);
-
-    this.controlStickPivot.position.set(0.34, -0.44, -0.95);
-
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.20, 12), this.armorMat);
-    shaft.position.y = 0.10;
-    this.controlStickPivot.add(shaft);
-
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.075, 0.065), this.statusMat);
-    grip.position.y = 0.225;
-    this.controlStickPivot.add(grip);
-
-    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 12), this.statusMat);
-    tip.position.y = 0.275;
-    this.controlStickPivot.add(tip);
-
-    this.root.add(this.controlStickPivot);
-  }
-
-  private buildAttitudeIndicator(): void {
-    const basePos = new THREE.Vector3(-0.29, -0.44, -1.00);
-
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.075, 0.008, 12, 36),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee })
-    );
-    ring.position.copy(basePos);
-    ring.rotation.x = -0.25;
-    this.root.add(ring);
-
-    const crossBar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 0.006, 0.008),
-      new THREE.MeshBasicMaterial({ color: 0x1e5f73 })
-    );
-    crossBar.position.copy(basePos);
-    crossBar.rotation.x = -0.25;
-    this.root.add(crossBar);
-
-    const needle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.012, 0.06, 0.01),
-      new THREE.MeshBasicMaterial({ color: 0xffaa22 })
-    );
-    needle.position.set(0, 0.025, 0.008);
-    this.attitudeNeedle.position.copy(basePos);
-    this.attitudeNeedle.rotation.x = -0.25;
-    this.attitudeNeedle.add(needle);
-    this.root.add(this.attitudeNeedle);
-  }
-
-  private buildConsoleRadarScreen(): void {
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), this.radarScreenMat);
     screen.position.set(0, -0.42, -0.995);
     screen.rotation.x = -0.28;
-    this.root.add(screen);
+    this.proceduralGroup.add(screen);
+
+    this.fallbackStickPivot.position.set(0.34, -0.44, -0.95);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.020, 0.18, 12), this.armorMat);
+    shaft.position.y = 0.09;
+    this.fallbackStickPivot.add(shaft);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 0.06), this.statusMat);
+    grip.position.y = 0.21;
+    this.fallbackStickPivot.add(grip);
+    this.proceduralGroup.add(this.fallbackStickPivot);
+  }
+
+  public async loadVariant(variant: CockpitVariant, customUrl?: string): Promise<void> {
+    this.activeVariant = variant;
+    this.customModelUrl = customUrl || null;
+    this.loadGeneration += 1;
+    const gen = this.loadGeneration;
+
+    if (variant === 'procedural') {
+      this.glbHolder.clear();
+      this.activeRig = null;
+      this.proceduralGroup.visible = true;
+      this.loadedLabel = 'Procedural Fallback';
+      return;
+    }
+
+    const url = customUrl || COCKPIT_MODEL_URLS[variant];
+    const cached = this.glbCache.get(url);
+    if (cached) {
+      this.activateRig(cached, variant, url);
+      return;
+    }
+
+    this.loadedLabel = `Loading ${variant}...`;
+    try {
+      const gltf = await this.gltfLoader.loadAsync(url);
+      if (gen !== this.loadGeneration) return;
+      const rig = this.bindGlbScene(gltf.scene);
+      this.glbCache.set(url, rig);
+      this.activateRig(rig, variant, url);
+    } catch (err) {
+      console.error(`[CockpitForegroundPass] Failed to load GLB ${url}:`, err);
+      if (gen !== this.loadGeneration) return;
+      this.glbHolder.clear();
+      this.activeRig = null;
+      this.proceduralGroup.visible = true;
+      this.loadedLabel = `Fallback (GLB load error)`;
+    }
+  }
+
+  private bindGlbScene(sceneRoot: THREE.Group): BoundGlbRig {
+    let joystickPivot: THREE.Object3D | null = null;
+    let throttlePivot: THREE.Object3D | null = null;
+    const statusMaterials: THREE.MeshStandardMaterial[] = [];
+
+    sceneRoot.traverse((obj) => {
+      const name = obj.name || '';
+      if (name === 'Joystick_Pivot' || name === 'Joystick' || name.toLowerCase() === 'joystick') {
+        joystickPivot = obj;
+      } else if (name === 'Throttle_Pivot' || name.toLowerCase().includes('throttle_pivot')) {
+        throttlePivot = obj;
+      }
+
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.frustumCulled = false;
+
+        // Bind live 3D RadarPass texture shader directly onto the recessed GLB radar screen plane
+        if (name === 'Radar_Screen_Mount' || name.toLowerCase().includes('radar_screen_mount')) {
+          mesh.material = this.radarScreenMat;
+          return;
+        }
+
+        // Collect emissive status LED materials for live collision-risk tinting
+        const isStatus =
+          name.startsWith('Status_Bar') ||
+          name.includes('Stick_Hat') ||
+          name.includes('Throttle_LED') ||
+          (obj.parent && obj.parent.name === 'Status_LEDs');
+
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+            const std = m as THREE.MeshStandardMaterial;
+            std.envMapIntensity = 0.85;
+            if (isStatus && !statusMaterials.includes(std)) {
+              statusMaterials.push(std);
+            }
+          }
+        }
+      }
+    });
+
+    const jsObj = joystickPivot as THREE.Object3D | null;
+    const thObj = throttlePivot as THREE.Object3D | null;
+    return {
+      group: sceneRoot,
+      joystickPivot: jsObj,
+      joystickBaseRot: jsObj ? jsObj.rotation.clone() : new THREE.Euler(),
+      throttlePivot: thObj,
+      throttleBaseRot: thObj ? thObj.rotation.clone() : new THREE.Euler(),
+      statusMaterials,
+    };
+  }
+
+  private activateRig(rig: BoundGlbRig, variant: CockpitVariant, url: string): void {
+    this.glbHolder.clear();
+    this.glbHolder.add(rig.group);
+    this.activeRig = rig;
+    this.proceduralGroup.visible = false;
+    this.loadedLabel =
+      variant === 'vanguard'
+        ? 'TF2 Vanguard (BT-7274)'
+        : variant === 'imc_heavy'
+          ? 'TF2 IMC Heavy Canopy'
+          : url.split('/').pop() || 'Custom GLB';
+  }
+
+  public cycleVariant(): CockpitVariant {
+    const order: CockpitVariant[] = ['vanguard', 'imc_heavy', 'procedural'];
+    const next = order[(order.indexOf(this.activeVariant) + 1) % order.length];
+    void this.loadVariant(next);
+    return next;
+  }
+
+  public cycleLightingMode(): LightingMode {
+    const order: LightingMode[] = ['hybrid', 'coupled', 'builtin'];
+    this.lightingMode = order[(order.indexOf(this.lightingMode) + 1) % order.length];
+    return this.lightingMode;
   }
 
   public setRadarTexture(texture: THREE.Texture | null): void {
@@ -336,79 +449,118 @@ export class CockpitForegroundPass {
     timeSec: number;
     motion: { forward: number; strafe: number; dyaw: number; dpitch: number };
     collisionRisk: number;
+    scanPulse: number;
     lights: BackgroundLightSampler;
   }): void {
     const dt = Math.min(Math.max(params.dtSec, 0), 0.1);
     const moveMag = Math.min(1.0, Math.hypot(params.motion.forward, params.motion.strafe));
     this.bobPhase += dt * (2.2 + moveMag * 7.2);
 
-    // Heavy chassis: slow damping (lags behind instant control stick)
+    // Heavy mech chassis: slower hydraulic lag behind immediate pilot controls
     this.tmpChassisPos.set(
-      -params.motion.strafe * 0.018 + Math.sin(this.bobPhase * 0.5) * 0.003 * moveMag,
-      Math.abs(Math.cos(this.bobPhase)) * -0.010 * moveMag - 0.002 * Math.sin(params.timeSec * 1.8),
-      params.motion.forward * 0.010
+      -params.motion.strafe * 0.015 + Math.sin(this.bobPhase * 0.5) * 0.0025 * moveMag,
+      Math.abs(Math.cos(this.bobPhase)) * -0.008 * moveMag - 0.0018 * Math.sin(params.timeSec * 1.8),
+      params.motion.forward * 0.009
     );
     this.tmpChassisRot.set(
-      THREE.MathUtils.clamp(-params.motion.dpitch * 0.028, -0.03, 0.03),
-      THREE.MathUtils.clamp(-params.motion.dyaw * 0.036, -0.04, 0.04),
-      -params.motion.strafe * 0.020
+      THREE.MathUtils.clamp(-params.motion.dpitch * 0.024, -0.028, 0.028),
+      THREE.MathUtils.clamp(-params.motion.dyaw * 0.032, -0.036, 0.036),
+      -params.motion.strafe * 0.018
     );
-
     const chassisAlpha = 1.0 - Math.exp(-4.2 * dt);
     this.swayPos.lerp(this.tmpChassisPos, chassisAlpha);
     this.swayRot.lerp(this.tmpChassisRot, chassisAlpha);
-
     this.root.position.copy(this.swayPos);
     this.root.rotation.set(this.swayRot.x, this.swayRot.y, this.swayRot.z);
 
-    // Control stick: instant high-response feedback (direction fixed)
-    // strafe>0 (D/右) => stickTilt.x>0 => rotation.z<0 => 向右倾
-    // forward>0 (W/前) => stickTilt.y>0 => rotation.x<0 => 向前(-Z)倾
+    // Instant pilot control stick & throttle response (masks 1.0-1.5s causal world latency)
     const stickTargetX = THREE.MathUtils.clamp(
-      params.motion.strafe * 0.35 + params.motion.dyaw * 0.30,
+      params.motion.strafe * 0.34 + params.motion.dyaw * 0.36,
       -0.42,
       0.42
     );
     const stickTargetY = THREE.MathUtils.clamp(
-      params.motion.forward * 0.35 - params.motion.dpitch * 0.20,
+      params.motion.forward * 0.28 - params.motion.dpitch * 0.28,
       -0.32,
       0.32
     );
     const stickAlpha = 1.0 - Math.exp(-22.0 * dt);
     this.stickTilt.x = THREE.MathUtils.lerp(this.stickTilt.x, stickTargetX, stickAlpha);
     this.stickTilt.y = THREE.MathUtils.lerp(this.stickTilt.y, stickTargetY, stickAlpha);
-    this.controlStickPivot.rotation.z = -this.stickTilt.x;
-    this.controlStickPivot.rotation.x = -this.stickTilt.y;
 
-    // Attitude needle: same direction as input
-    const attTargetYaw = THREE.MathUtils.clamp(
-      params.motion.dyaw * 0.55 + params.motion.strafe * 0.20,
-      -0.55,
-      0.55
-    );
-    const attTargetPitch = THREE.MathUtils.clamp(
-      params.motion.forward * 0.35 - params.motion.dpitch * 0.35,
-      -0.45,
-      0.45
-    );
-    const attAlpha = 1.0 - Math.exp(-18.0 * dt);
-    this.attitudeYaw = THREE.MathUtils.lerp(this.attitudeYaw, attTargetYaw, attAlpha);
-    this.attitudePitch = THREE.MathUtils.lerp(this.attitudePitch, attTargetPitch, attAlpha);
-    this.attitudeNeedle.rotation.z = -this.attitudeYaw;
-    this.attitudeNeedle.rotation.x = -0.25 - this.attitudePitch;
+    const throttleTarget = THREE.MathUtils.clamp(params.motion.forward * 0.36, -0.34, 0.38);
+    const throttleAlpha = 1.0 - Math.exp(-18.0 * dt);
+    this.throttleTilt = THREE.MathUtils.lerp(this.throttleTilt, throttleTarget, throttleAlpha);
 
-    for (const mat of [this.armorMat, this.darkTrimMat]) {
-      mat.uniforms.uSkyColor.value.copy(params.lights.skyColor);
-      mat.uniforms.uGroundColor.value.copy(params.lights.groundColor);
-      mat.uniforms.uKeyColor.value.copy(params.lights.keyColor);
-      mat.uniforms.uKeyDir.value.copy(params.lights.keyDir);
-      mat.uniforms.uCollisionRisk.value = params.collisionRisk;
+    if (this.activeRig) {
+      if (this.activeRig.joystickPivot) {
+        this.activeRig.joystickPivot.rotation.set(
+          this.activeRig.joystickBaseRot.x - this.stickTilt.y,
+          this.activeRig.joystickBaseRot.y,
+          this.activeRig.joystickBaseRot.z - this.stickTilt.x
+        );
+      }
+      if (this.activeRig.throttlePivot) {
+        this.activeRig.throttlePivot.rotation.set(
+          this.activeRig.throttleBaseRot.x - this.throttleTilt,
+          this.activeRig.throttleBaseRot.y,
+          this.activeRig.throttleBaseRot.z
+        );
+      }
+    } else {
+      this.fallbackStickPivot.rotation.z = -this.stickTilt.x;
+      this.fallbackStickPivot.rotation.x = -this.stickTilt.y;
     }
 
-    this.statusMat.uniforms.uCollisionRisk.value = params.collisionRisk;
-    this.statusMat.uniforms.uTime.value = params.timeSec;
+    // Update PBR lighting rig according to active lightingMode (`hybrid` / `coupled` / `builtin`)
+    const useCoupled = this.lightingMode === 'hybrid' || this.lightingMode === 'coupled';
+    const useBuiltin = this.lightingMode === 'hybrid' || this.lightingMode === 'builtin';
 
-    this.radarScreenMat.uniforms.uCollisionRisk.value = params.collisionRisk;
+    this.coupledHemi.color.copy(params.lights.skyColor);
+    this.coupledHemi.groundColor.copy(params.lights.groundColor);
+    this.coupledHemi.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 2.1 : 1.55) : 0.0;
+
+    this.coupledKey.color.copy(params.lights.keyColor);
+    this.coupledKey.position.copy(params.lights.keyDir).multiplyScalar(2.4);
+    this.coupledKey.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 3.2 : 2.35) : 0.0;
+
+    this.builtinFill.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 2.4 : 0.95) : 0.0;
+    this.builtinRim.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 1.65 : 0.55) : 0.0;
+    this.scene.environmentIntensity =
+      this.lightingMode === 'coupled' ? 0.35 : this.lightingMode === 'builtin' ? 0.72 : 0.58;
+
+    // Collision alert red interior bounce & diegetic LED strips
+    const risk = THREE.MathUtils.clamp(params.collisionRisk, 0.0, 1.0);
+    const pulse = risk > 0.5 ? 0.65 + 0.35 * Math.sin(params.timeSec * 12.0) : 1.0;
+    this.alertLight.intensity = risk > 0.35 ? (risk - 0.35) * 4.5 * pulse : 0.0;
+
+    if (risk < 0.5) {
+      this.tmpAlertColor.copy(this.safeLedColor).lerp(this.warnLedColor, risk * 2.0);
+    } else {
+      this.tmpAlertColor.copy(this.warnLedColor).lerp(this.dangerLedColor, (risk - 0.5) * 2.0);
+    }
+    if (this.activeRig) {
+      for (const m of this.activeRig.statusMaterials) {
+        m.emissive.copy(this.tmpAlertColor);
+        m.emissiveIntensity = (1.6 + risk * 1.4) * pulse;
+      }
+    }
+
+    // Update fallback shader uniforms & embedded radar screen uniforms
+    const fallbackFill = useBuiltin ? (this.lightingMode === 'builtin' ? 0.85 : 0.28) : 0.0;
+    for (const mat of [this.armorMat, this.darkTrimMat]) {
+      mat.uniforms.uSkyColor.value.copy(useCoupled ? params.lights.skyColor : this.safeLedColor);
+      mat.uniforms.uGroundColor.value.copy(useCoupled ? params.lights.groundColor : this.darkTrimMat.uniforms.uBaseColor.value);
+      mat.uniforms.uKeyColor.value.copy(useCoupled ? params.lights.keyColor : new THREE.Color(0.85, 0.92, 1.0));
+      mat.uniforms.uKeyDir.value.copy(params.lights.keyDir);
+      mat.uniforms.uFillIntensity.value = fallbackFill;
+      mat.uniforms.uCollisionRisk.value = risk;
+    }
+
+    this.statusMat.uniforms.uCollisionRisk.value = risk;
+    this.statusMat.uniforms.uTime.value = params.timeSec;
+    this.radarScreenMat.uniforms.uCollisionRisk.value = risk;
+    this.radarScreenMat.uniforms.uScanPulse.value = params.scanPulse;
     this.radarScreenMat.uniforms.uTime.value = params.timeSec;
   }
 }
