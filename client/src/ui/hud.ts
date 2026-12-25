@@ -69,12 +69,21 @@ export class HUDController {
   private readonly elTimer: HTMLElement;
   private readonly elScore: HTMLElement;
   private readonly elHpText: HTMLElement;
+  private readonly elOvershieldFill: HTMLElement;
   private readonly elShieldSegs: HTMLElement[];
   private readonly elBeacons: HTMLElement;
   private readonly elExplored: HTMLElement;
+  private readonly elExploredFill: HTMLElement;
+  private readonly elPulseDiamond: HTMLElement;
   private readonly elPulseFill: HTMLElement;
   private readonly elPulseText: HTMLElement;
   private readonly elEventFeed: HTMLElement;
+  private readonly elVisorArcL: HTMLElement;
+  private readonly elVisorArcR: HTMLElement;
+  private readonly elVisorBoot: HTMLElement;
+  private readonly elBootCallsign: HTMLElement;
+  private bootTimerId: number | null = null;
+  private previewSectorTitle: string | null = null;
 
   private readonly osdKeyMap = new Map<string, HTMLElement>();
   private readonly elMouseDot: HTMLElement;
@@ -142,11 +151,18 @@ export class HUDController {
     this.elTimer = document.getElementById('hud-timer')!;
     this.elScore = document.getElementById('hud-score')!;
     this.elHpText = document.getElementById('hud-hp-text')!;
+    this.elOvershieldFill = document.getElementById('hud-overshield-fill')!;
     this.elBeacons = document.getElementById('hud-beacons')!;
     this.elExplored = document.getElementById('hud-explored')!;
+    this.elExploredFill = document.getElementById('hud-explored-fill')!;
+    this.elPulseDiamond = document.getElementById('hud-pulse-diamond')!;
     this.elPulseFill = document.getElementById('hud-pulse-fill')!;
     this.elPulseText = document.getElementById('hud-pulse-text')!;
     this.elEventFeed = document.getElementById('hud-event-feed')!;
+    this.elVisorArcL = document.getElementById('visor-arc-l')!;
+    this.elVisorArcR = document.getElementById('visor-arc-r')!;
+    this.elVisorBoot = document.getElementById('visor-boot')!;
+    this.elBootCallsign = document.getElementById('boot-callsign')!;
 
     // Populate 10 Titan shield segments
     const segContainer = document.getElementById('hud-shield-segs')!;
@@ -323,6 +339,31 @@ export class HUDController {
     this.elLockHint.style.opacity = locked ? '0.0' : '1.0';
   }
 
+  public setPreviewSectorTitle(title: string | null): void {
+    this.previewSectorTitle = title;
+    if (title) {
+      this.elEventFeed.textContent = title.toUpperCase();
+    }
+  }
+
+  public triggerNeuralBoot(chassis: CockpitVariant): void {
+    if (this.bootTimerId !== null) {
+      window.clearTimeout(this.bootTimerId);
+      this.bootTimerId = null;
+    }
+    this.elBootCallsign.textContent =
+      chassis === 'imc_heavy'
+        ? 'IMC-07 // COLD-STEEL TACTICAL TITAN'
+        : 'BT-7274 // VANGUARD-CLASS TITAN';
+    this.elVisorBoot.classList.remove('hidden');
+    // Restart CSS keyframe animation cleanly
+    void this.elVisorBoot.offsetWidth;
+    this.bootTimerId = window.setTimeout(() => {
+      this.elVisorBoot.classList.add('hidden');
+      this.bootTimerId = null;
+    }, 780);
+  }
+
   public syncToggles(params: {
     mode: ControlMode;
     casMode: CasMode;
@@ -332,12 +373,19 @@ export class HUDController {
     modelLabel: string;
   }): void {
     this.selectedChassis = params.chassis;
+    document.body.classList.toggle('faction-imc', params.chassis === 'imc_heavy');
+    document.body.classList.toggle('faction-vanguard', params.chassis !== 'imc_heavy');
     this.elModeBtn.textContent = `Ctrl [M]: ${params.mode === 'se3_pose' ? 'SE(3)' : 'KEYS'}`;
     this.elCasBtn.textContent = `CAS [C/V]: ${params.casMode.toUpperCase()}`;
     this.elCockpitBtn.textContent = `Cockpit [F]: ${params.cockpitOn ? 'ON' : 'OFF'}`;
-    this.elChassisBtn.textContent = `Titan [T]: ${params.chassis === 'imc_heavy' ? 'IMC HEAVY' : params.chassis.toUpperCase()}`;
+    this.elChassisBtn.textContent = `Titan [T]: ${params.chassis === 'imc_heavy' ? 'IMC TITAN' : params.chassis.toUpperCase()}`;
     this.elLightBtn.textContent = `Light [L]: ${params.lightingMode.toUpperCase()}`;
-    this.elChassisTag.textContent = params.chassis === 'imc_heavy' ? 'IMC HEAVY' : params.chassis.toUpperCase();
+    this.elChassisTag.textContent =
+      params.chassis === 'imc_heavy'
+        ? 'IMC · COLD-STEEL'
+        : params.chassis === 'vanguard'
+          ? 'BT-7274 · VANGUARD'
+          : 'FALLBACK';
     this.elLightTag.textContent =
       params.lightingMode === 'hybrid' ? 'HYB' : params.lightingMode === 'coupled' ? 'CPL' : 'INT';
     this.elModelName.textContent = params.modelLabel;
@@ -360,6 +408,7 @@ export class HUDController {
     if (expPct >= this.latestExploredPct) {
       this.latestExploredPct = expPct;
       this.elExplored.textContent = `${expPct.toFixed(1)}%`;
+      this.elExploredFill.style.width = `${Math.min(100, expPct).toFixed(1)}%`;
     }
   }
 
@@ -387,7 +436,10 @@ export class HUDController {
     this.elShieldSegs.forEach((seg, idx) => {
       seg.className = idx < filledSegs ? `shield-seg ${tier}` : 'shield-seg';
     });
-    this.elHpText.textContent = `${Math.round(hp)} / ${hpMax}`;
+    this.elHpText.textContent = `${Math.round(frac * 100)}%`;
+    // Overshield reflects healthy top-tier shield energy (drains smoothly as hull drops below 100%)
+    const overshieldPct = Math.max(0, Math.min(100, (frac - 0.5) * 200));
+    this.elOvershieldFill.style.width = `${overshieldPct.toFixed(0)}%`;
 
     this.elScore.textContent = String(Math.round(msg.score ?? 0)).padStart(4, '0');
     this.renderBeacons(msg.artifacts_found ?? 0, msg.artifacts_total ?? 3);
@@ -395,6 +447,7 @@ export class HUDController {
     if (typeof msg.explored_ratio === 'number') {
       this.latestExploredPct = msg.explored_ratio * 100;
       this.elExplored.textContent = `${this.latestExploredPct.toFixed(1)}%`;
+      this.elExploredFill.style.width = `${Math.min(100, this.latestExploredPct).toFixed(1)}%`;
     }
 
     const remSec = Math.max(0, Number(msg.time_remaining_s ?? 0));
@@ -408,11 +461,17 @@ export class HUDController {
     const cd = Math.max(0, Number(msg.scan_cooldown_s ?? 0));
     if (cd > this.latestScanCooldownMax) this.latestScanCooldownMax = cd;
     const readyRatio = cd <= 0.01 ? 1.0 : Math.max(0, 1 - cd / Math.max(this.latestScanCooldownMax, 1));
-    this.elPulseFill.style.width = `${Math.round(readyRatio * 100)}%`;
-    this.elPulseText.textContent = cd <= 0.05 ? 'PULSE READY' : `RECHARGE ${cd.toFixed(1)}s`;
-    this.elPulseText.classList.toggle('cooling', cd > 0.05);
+    this.elPulseFill.style.height = `${Math.round(readyRatio * 100)}%`;
+    const isCooling = cd > 0.05;
+    this.elPulseDiamond.classList.toggle('ready', !isCooling);
+    this.elPulseDiamond.classList.toggle('cooling', isCooling);
+    this.elPulseText.textContent = isCooling ? `${cd.toFixed(1)}s` : 'SONAR READY';
+    this.elPulseText.classList.toggle('cooling', isCooling);
 
-    const evText = msg.active_event || 'SECTOR MONITORING ACTIVE';
+    let evText = msg.active_event || 'SECTOR MONITORING ACTIVE';
+    if (this.previewSectorTitle && /MISSION ONLINE/i.test(evText)) {
+      evText = this.previewSectorTitle.toUpperCase();
+    }
     this.elEventFeed.textContent = evText;
     const isAlert = /IMPACT|CRITICAL|EXPIRED|FAILURE/i.test(evText);
     const isSuccess = /LOCKED|COMPLETE|FREE ROAM/i.test(evText);
@@ -448,17 +507,24 @@ export class HUDController {
     calibratingRemainSec: number;
     activeKeys: Set<string>;
     yawRad: number;
+    pitchRad: number;
+    moveMag: number;
     lookRateX: number;
     lookRateY: number;
     pulseActive: boolean;
     modelLabel: string;
   }): void {
-    // 60 Hz smooth compass scroll (zero-latency visual yaw feedback)
+    // 60 Hz smooth compass scroll & curved visor pitch parallax
     const yawDeg = (((params.yawRad * 180) / Math.PI) % 360 + 360) % 360;
-    // Track begins at -360 deg (index 0); 0 deg is at index 24 (24 * 30px = 720px + 15px center)
     const zeroOffsetPx = 24 * COMPASS_PX_PER_15DEG + COMPASS_PX_PER_15DEG * 0.5;
     const shiftPx = zeroOffsetPx + (yawDeg / 15) * COMPASS_PX_PER_15DEG;
     this.elCompassTrack.style.transform = `translateX(${-shiftPx.toFixed(1)}px)`;
+
+    const pitchOffsetPx = Math.max(-28, Math.min(28, params.pitchRad * 46));
+    const arcTx = `translateY(calc(-50% + ${pitchOffsetPx.toFixed(1)}px))`;
+    this.elVisorArcL.style.transform = arcTx;
+    this.elVisorArcR.style.transform = arcTx;
+    this.elReticle.classList.toggle('moving', params.moveMag > 0.12);
 
     // 60 Hz mouse velocity dot in Input OSD
     const mx = Math.max(-13, Math.min(13, params.lookRateX * 13));

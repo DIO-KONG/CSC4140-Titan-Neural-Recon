@@ -110,6 +110,7 @@ function triggerReset(): void {
   radarPass.clear();
   hud.clearError();
   hud.hideSettlement();
+  hud.triggerNeuralBoot(foregroundPass.activeVariant);
   cameraCtrl.resetAll(now);
   const eventId = wsClient.nextEventId();
   wsClient.sendMsgpack({
@@ -123,6 +124,8 @@ async function deploySelectedLevel(level: LevelSummary, chassis: CockpitVariant)
   if (chassis !== foregroundPass.activeVariant) {
     await foregroundPass.loadVariant(chassis);
   }
+  hud.setPreviewSectorTitle(level.title);
+  hud.triggerNeuralBoot(chassis);
   let firstFrameBytes: Uint8Array | null = null;
   try {
     const resp = await fetch(level.preview);
@@ -167,7 +170,8 @@ const hud = new HUDController(defaultWsUrl, {
     syncAllToggles();
   },
   onCycleChassis: () => {
-    foregroundPass.cycleVariant();
+    const next = foregroundPass.cycleVariant();
+    hud.triggerNeuralBoot(next);
     setTimeout(syncAllToggles, 250);
     syncAllToggles();
   },
@@ -233,12 +237,21 @@ fetch('/levels/index.json')
   .then((levels: LevelSummary[]) => {
     if (Array.isArray(levels) && levels.length > 0) {
       hud.setLevels(levels);
+      const previewBg = params.get('preview_bg');
+      if (previewBg) {
+        const matched = levels.find((l) => l.preview === previewBg);
+        if (matched) hud.setPreviewSectorTitle(matched.title);
+      }
       if (params.get('levels') === '1') {
         hud.setMissionModalOpen(true);
       }
     }
   })
   .catch(() => {});
+
+if (params.get('boot') === '1') {
+  hud.triggerNeuralBoot(initChassis);
+}
 
 // Optional static photorealistic first-frame backdrop (`?preview_bg=/levels/level_01_dusk_ruins.png`)
 // Allows offline visual comparison of 16x9 light coupling & CAS split-screen against Blender Cycles renders.
@@ -337,7 +350,8 @@ window.addEventListener('keydown', (ev: KeyboardEvent) => {
   }
   if (key === 'T') {
     if (!ev.repeat) {
-      foregroundPass.cycleVariant();
+      const next = foregroundPass.cycleVariant();
+      hud.triggerNeuralBoot(next);
       setTimeout(syncAllToggles, 250);
       syncAllToggles();
     }
@@ -483,6 +497,8 @@ function animate(nowMs: number): void {
     calibratingRemainSec: cameraCtrl.calibrationRemainingSeconds(nowMs),
     activeKeys: cameraCtrl.activeKeys,
     yawRad: cameraCtrl.yaw,
+    pitchRad: cameraCtrl.pitch,
+    moveMag: Math.hypot(motion.forward, motion.strafe),
     lookRateX: motion.dyaw,
     lookRateY: motion.dpitch,
     pulseActive: nowMs < pulseKeyFlashUntilMs,

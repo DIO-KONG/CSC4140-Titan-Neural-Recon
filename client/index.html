@@ -5,24 +5,54 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TITAN NEURAL RECON · CSC4140 LingBot-World 2.0</title>
   </head>
-  <body>
+  <body class="faction-vanguard">
     <div id="app">
       <canvas id="webgl-canvas"></canvas>
 
-      <!-- Top-center dynamic tactical yaw compass tape -->
+      <!-- Subtle curved visor horizon/pitch reference arcs (diegetic helmet parallax) -->
+      <div id="visor-arcs" aria-hidden="true">
+        <div id="visor-arc-l" class="visor-arc visor-arc-l">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div id="visor-arc-r" class="visor-arc visor-arc-r">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+
+      <!-- 0.7s Diegetic Titanfall Neural Boot Sweep (triggered on deploy / [T] / [R]) -->
+      <div id="visor-boot" class="visor-boot hidden" aria-hidden="true">
+        <div class="boot-scanline"></div>
+        <div class="boot-center">
+          <div class="boot-kicker" id="boot-callsign">BT-7274 // VANGUARD-CLASS TITAN</div>
+          <div class="boot-title">LINK TO PILOT ESTABLISHED</div>
+          <div class="boot-sub">PROTOCOL 2: UPHOLD THE MISSION · NEURAL OPTICS ONLINE</div>
+        </div>
+      </div>
+
+      <!-- Top-center frameless Titanfall tactical yaw compass tape -->
       <div id="compass-wrap" aria-hidden="true">
         <div class="compass-caret"></div>
         <div class="compass-viewport">
           <div id="compass-track"></div>
         </div>
-        <div id="compass-deg">000°</div>
+        <div class="compass-deg-row">
+          <span class="deg-wing"></span>
+          <div id="compass-deg">000°</div>
+          <span class="deg-wing"></span>
+        </div>
       </div>
 
-      <!-- Center dual-arc Titanfall reticle -->
+      <!-- Center authentic Titanfall 2 Vanguard / XO-16 precision dynamic reticle -->
       <div id="reticle" aria-hidden="true">
-        <span class="ret-arc ret-l"></span>
+        <span class="ret-tick ret-t"></span>
+        <span class="ret-tick ret-b"></span>
+        <span class="ret-tick ret-l"></span>
+        <span class="ret-tick ret-r"></span>
+        <span class="ret-corner ret-tl"></span>
+        <span class="ret-corner ret-tr"></span>
+        <span class="ret-corner ret-bl"></span>
+        <span class="ret-corner ret-br"></span>
         <span class="ret-dot"></span>
-        <span class="ret-arc ret-r"></span>
       </div>
 
       <!-- CAS Split-Screen comparison badges (shown only when CAS=SPLIT) -->
@@ -34,62 +64,89 @@
       <!-- Calibration / Server error / Event alert banner -->
       <div id="hud-banner" class="banner" style="display: none;"></div>
 
-      <!-- Top-left Titan survival, beacons & mission event feed -->
-      <section id="mission-hud">
-        <div class="mh-header">
-          <span class="mh-tags">
-            <span class="mh-badge" id="hud-chassis-tag">VANGUARD</span>
-            <span class="mh-subbadge" id="hud-light-tag">HYB</span>
-          </span>
-          <span class="mh-clock" id="hud-timer">03:00</span>
-          <span class="mh-score"><em id="hud-score">0000</em> PTS</span>
-        </div>
-
-        <div class="shield-block">
-          <div class="shield-meta">
-            <span>TITAN SHIELD</span>
-            <span id="hud-hp-text">100 / 100</span>
+      <!-- Top-left frameless Titanfall 2 Diegetic Hull / Overshield & Protocol 2 Strip -->
+      <section id="mission-hud" aria-label="Titan status and protocol objective">
+        <div class="mh-accent-bar"></div>
+        <div class="mh-body">
+          <div class="mh-header">
+            <span class="mh-tags">
+              <span class="mh-badge" id="hud-chassis-tag">BT-7274 · VANGUARD</span>
+              <span class="mh-subbadge" id="hud-light-tag">HYB</span>
+            </span>
+            <span class="mh-meta-right">
+              <span class="mh-clock" id="hud-timer">03:00</span>
+              <span class="mh-score"><em id="hud-score">0000</em> PTS</span>
+            </span>
           </div>
-          <div id="hud-shield-segs" class="shield-segs" aria-label="Titan shield segments"></div>
-        </div>
 
-        <div class="beacon-row">
-          <span class="beacon-label">BEACONS</span>
-          <div id="hud-beacons" class="beacon-pips"></div>
-          <span class="explored-chip">MAP <b id="hud-explored">0.0%</b></span>
-        </div>
-
-        <div class="pulse-row">
-          <span class="pulse-key">SPACE</span>
-          <div class="pulse-bar-wrap">
-            <div id="hud-pulse-fill" class="pulse-bar-fill"></div>
+          <div class="shield-block">
+            <div class="overshield-track">
+              <div id="hud-overshield-fill" class="overshield-fill"></div>
+            </div>
+            <div class="hull-row">
+              <div id="hud-shield-segs" class="shield-segs" aria-label="Titan hull segments"></div>
+              <span id="hud-hp-text" class="hull-pct">100%</span>
+            </div>
           </div>
-          <span id="hud-pulse-text" class="pulse-ready">PULSE READY</span>
-        </div>
 
-        <div id="hud-event-feed" class="event-feed">AWAITING NEURAL UPLINK...</div>
+          <div class="protocol-row">
+            <span class="protocol-kicker">P2 //</span>
+            <div id="hud-event-feed" class="event-feed">AWAITING NEURAL UPLINK...</div>
+          </div>
+        </div>
       </section>
 
-      <!-- Top-right compact always-on telemetry pill + collapsible [H] engineering drawer -->
+      <!-- Bottom-center Titanfall 2 Tactical Diamond Ability & Beacon Slots (flanking circular 3D Holo Radar) -->
+      <div id="tactical-left" class="tactical-wing tactical-left" aria-label="Sonar pulse tactical ability">
+        <div id="hud-pulse-diamond" class="ability-diamond ready">
+          <div class="diamond-bg">
+            <div id="hud-pulse-fill" class="pulse-bar-fill"></div>
+          </div>
+          <svg class="diamond-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+            <path d="M8.5 8.5a5 5 0 0 1 7 0M15.5 15.5a5 5 0 0 1-7 0" />
+            <path d="M5.6 5.6a9 9 0 0 1 12.8 0M18.4 18.4a9 9 0 0 1-12.8 0" opacity="0.65" />
+          </svg>
+        </div>
+        <div class="tactical-caption">
+          <span class="pulse-key">SPACE</span>
+          <span id="hud-pulse-text" class="pulse-ready">SONAR READY</span>
+        </div>
+      </div>
+
+      <div id="tactical-right" class="tactical-wing tactical-right" aria-label="Sector beacons and exploration">
+        <div class="beacon-cluster">
+          <span class="beacon-label">BEACONS</span>
+          <div id="hud-beacons" class="beacon-pips"></div>
+        </div>
+        <div class="map-cluster">
+          <span class="explored-chip">MAP <b id="hud-explored">0.0%</b></span>
+          <div class="map-bar-track">
+            <div id="hud-explored-fill" class="map-bar-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top-right chamfered Titanfall telemetry strip + collapsible [H] engineering terminal -->
       <aside id="telemetry-wrap">
         <div id="telemetry-pill">
           <span class="dot" id="hud-link-dot"></span>
           <span class="pill-metric"><b id="pill-fps">0</b> FPS</span>
-          <span class="pill-sep">|</span>
+          <span class="pill-sep">/</span>
           <span class="pill-metric">WM <b id="pill-nfps">0</b>Hz</span>
-          <span class="pill-sep">|</span>
+          <span class="pill-sep">/</span>
           <span class="pill-metric"><b id="pill-chunk">0</b>ms</span>
-          <span class="pill-sep">|</span>
+          <span class="pill-sep">/</span>
           <span class="pill-metric">BUF <b id="pill-buf">0/4</b></span>
-          <span class="pill-sep">|</span>
+          <span class="pill-sep">/</span>
           <span class="pill-metric">RISK <b id="pill-risk">0.00</b></span>
           <button id="btn-drawer" type="button" title="Toggle Telemetry & Controls [H]">[H]</button>
         </div>
 
         <div id="hud-drawer" class="drawer collapsed">
-          <div class="hud-title">ENGINEERING TELEMETRY &amp; CONTROLS</div>
-          <div class="hud-row"><span>Link</span><span id="hud-status">INIT</span></div>
-          <div class="hud-row"><span>Health</span><span id="hud-health">probing...</span></div>
+          <div class="hud-title">PILOT TELEMETRY &amp; SYSTEM OVERRIDE</div>
+          <div class="hud-row"><span>Uplink</span><span id="hud-status">INIT</span></div>
+          <div class="hud-row"><span>Node</span><span id="hud-health">probing...</span></div>
           <hr />
           <div class="hud-row"><span>Render / Neural</span><span><b id="hud-render-fps">0</b> / <b id="hud-neural-fps">0</b> FPS</span></div>
           <div class="hud-row"><span>Chunk / Buffer</span><span><b id="hud-chunk-ms">0 ms</b> · <b id="hud-buffer">0 / 4</b></span></div>
@@ -102,7 +159,7 @@
               <span id="hud-risk-val">0.00</span>
             </span>
           </div>
-          <div class="hud-row"><span>Cockpit Asset</span><span id="hud-model-name">Loading...</span></div>
+          <div class="hud-row"><span>Chassis Asset</span><span id="hud-model-name">Loading...</span></div>
           <hr />
           <div class="hud-controls">
             <button id="btn-chassis" type="button">Titan [T]: VANGUARD</button>
@@ -110,18 +167,18 @@
             <button id="btn-cas" type="button">CAS [C/V]: ON</button>
             <button id="btn-mode" type="button">Ctrl [M]: SE(3)</button>
             <button id="btn-cockpit" type="button">Cockpit [F]: ON</button>
-            <button id="btn-levels" type="button">Levels [G]</button>
-            <button id="btn-scan" type="button">Pulse [SPACE]</button>
+            <button id="btn-levels" type="button">Sectors [G]</button>
+            <button id="btn-scan" type="button">Sonar [SPACE]</button>
             <button id="btn-reset" type="button">Reset [R]</button>
           </div>
           <div class="hud-ws-bar">
             <input id="ws-url-input" type="text" spellcheck="false" />
-            <button id="btn-connect" type="button">Connect</button>
+            <button id="btn-connect" type="button">LINK</button>
           </div>
         </div>
       </aside>
 
-      <!-- Bottom-left live Keyboard & Mouse Input Overlay (Project.pdf mandatory demo OSD) -->
+      <!-- Bottom-left frameless diegetic Keyboard & Mouse Input Overlay (Project.pdf mandatory demo OSD) -->
       <div id="input-osd" aria-label="Live input overlay">
         <div class="osd-keys">
           <div class="osd-row">
@@ -135,8 +192,8 @@
             <kbd data-key="D">D</kbd>
           </div>
           <div class="osd-row osd-wide">
-            <kbd data-key="SHIFT" class="k-med">SHIFT</kbd>
-            <kbd data-key="SPACE" class="k-wide">PULSE</kbd>
+            <kbd data-key="SHIFT" class="k-med">SHF</kbd>
+            <kbd data-key="SPACE" class="k-wide">SONAR</kbd>
             <kbd data-key="R">R</kbd>
           </div>
         </div>
@@ -148,36 +205,36 @@
         </div>
       </div>
 
-      <!-- Subtle bottom-right pointer lock hint (clear of center radar bezel) -->
-      <div id="hud-lock-hint">Click Lock · WASD · SPACE Scan · T Titan · L Light · V CAS · G Levels · H HUD</div>
+      <!-- Subtle bottom-right pointer lock hint -->
+      <div id="hud-lock-hint">CLICK LOCK · WASD · SPACE SONAR · T TITAN · L LIGHT · V CAS · G SECTORS · H SYS</div>
 
-      <!-- Mission / Level Select Deployment Overlay -->
+      <!-- Mission / Level Select Deployment Overlay (Titanfall 2 Tactical Terminal) -->
       <div id="mission-modal" class="modal-backdrop hidden">
         <div class="modal-card mission-card">
-          <div class="modal-kicker">CSC4140 · LINGBOT-WORLD 2.0 + LINGBOT-MAP 2.0</div>
-          <h1>TITAN NEURAL RECON · DEPLOYMENT</h1>
-          <p class="modal-sub">Select a Blender-calibrated 16:9 sector (exact hFOV=90° &amp; metric depth) and Titanfall 2 chassis.</p>
+          <div class="modal-kicker">FRONTIER MILITIA SRS // LINGBOT-WORLD 2.0 + LINGBOT-MAP 2.0</div>
+          <h1>TITANFALL DEPLOYMENT // SECTOR &amp; CHASSIS</h1>
+          <p class="modal-sub">Select a calibrated 16:9 sector (hFOV=90° · 6 in-game Titanfall 2 captures + 2 Blender OpenEXR metric-depth refs) and Titan cockpit.</p>
 
           <div class="section-label">SELECT TITAN CHASSIS</div>
           <div id="modal-chassis-grid" class="chassis-grid">
             <button type="button" class="chassis-opt active" data-chassis="vanguard">
-              <strong>BT-7274 VANGUARD (TITAN)</strong>
-              <span>Authentic 3-panel panoramic cockpit · sculpted HOTAS · Militia PBR</span>
+              <strong>BT-7274 VANGUARD (MILITIA SRS)</strong>
+              <span>Authentic 3-panel panoramic cockpit · sculpted weathered HOTAS · Olive PBR</span>
             </button>
             <button type="button" class="chassis-opt" data-chassis="imc_heavy">
               <strong>IMC COLD-STEEL TITAN</strong>
-              <span>Authentic TF2 Titan cockpit · sculpted HOTAS · Navy Titanium PBR</span>
+              <span>Authentic TF2 Titan cockpit · sculpted weathered HOTAS · Navy Titanium PBR</span>
             </button>
           </div>
 
-          <div class="section-label">SELECT SECTOR SEED (5 CYCLES 16:9 SCENES)</div>
+          <div class="section-label">SELECT TYPHON / FRONTIER SECTOR</div>
           <div id="modal-level-grid" class="level-grid"></div>
 
           <div class="modal-footer">
-            <span id="modal-health-chip" class="health-chip">Server: probing...</span>
+            <span id="modal-health-chip" class="health-chip">Uplink: probing...</span>
             <div class="modal-actions">
-              <button id="btn-modal-close" type="button" class="btn-ghost">Dismiss</button>
-              <button id="btn-modal-deploy" type="button" class="btn-primary">DEPLOY TITAN</button>
+              <button id="btn-modal-close" type="button" class="btn-ghost">STANDBY</button>
+              <button id="btn-modal-deploy" type="button" class="btn-primary">INITIATE TITANFALL</button>
             </div>
           </div>
         </div>
@@ -186,13 +243,13 @@
       <!-- Victory / Defeat Closed-Loop Settlement Overlay -->
       <div id="settlement-modal" class="modal-backdrop hidden">
         <div class="modal-card settle-card">
-          <div id="settle-kicker" class="modal-kicker">MISSION SUMMARY</div>
-          <h2 id="settle-title">MISSION COMPLETE</h2>
-          <p id="settle-sub" class="modal-sub">All sector beacons captured.</p>
+          <div id="settle-kicker" class="modal-kicker">SRS AFTER-ACTION REPORT</div>
+          <h2 id="settle-title">PROTOCOL 2 COMPLETE</h2>
+          <p id="settle-sub" class="modal-sub">All sector beacons synchronized.</p>
           <div class="settle-stats">
-            <div><span>FINAL SCORE</span><b id="settle-score">0</b></div>
+            <div><span>COMBAT SCORE</span><b id="settle-score">0</b></div>
             <div><span>BEACONS</span><b id="settle-beacons">0 / 3</b></div>
-            <div><span>SHIELD LEFT</span><b id="settle-hp">100%</b></div>
+            <div><span>HULL INTEGRITY</span><b id="settle-hp">100%</b></div>
             <div><span>SECTOR MAPPED</span><b id="settle-explored">0%</b></div>
           </div>
           <div class="modal-actions center">
