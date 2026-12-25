@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Build TWO genuinely heterogeneous, 100% authentic Titanfall 2 first-person cockpit GLBs
-(Draco-compressed, preserving Respawn's original geometry, UVs, and retail 2K RPAK/StarPak
-PBR maps) paired with sculpted weathered Respawn-PBR mechanical HOTAS controls inside
+"""Build TWO authentic Titanfall 2 first-person Titan cockpit GLBs (Draco-compressed,
+preserving Respawn's original `pov_titan_medium_cockpit.mdl` geometry, original UVs,
+iconic 3-panel hexagonal holographic screen seam frame, and retail 2K RPAK/StarPak PBR
+textures) paired with sculpted weathered Respawn-PBR mechanical HOTAS controls inside
 portable Blender 4.2 LTS.
 
 Outputs:
   1. client/public/models/titan_cockpit_vanguard.glb
-       Authentic BT-7274 / Vanguard-Class Titan Cockpit (`pov_titan_medium_cockpit.mdl`):
-       full untouched `ajax_cockpit_console_pov` (10,805 tris) + `titan_cockpit` (2,130 tris)
-       with 1536px Respawn albedo & backlit emissive displays (`RING BTRY`, `03 LIFT`,
-       `IR ILLUM`, copper cable looms, iconic 3-panel panoramic seam frame), weathered
-       Respawn-PBR mechanical HOTAS controls, and frameless circular holographic 3D radar.
+       Authentic BT-7274 / Vanguard-Class Titan Cockpit — full untouched `ajax_cockpit_console_pov`
+       (10,805 tris) + `titan_cockpit` (2,130 tris) with warm Militia olive-titanium PBR grading,
+       original backlit displays (`RING BTRY`, `03 LIFT`, `IR ILLUM`, copper cable looms, 3-panel
+       panoramic seam frame), sculpted weathered Respawn-PBR mechanical HOTAS controls (SRS orange
+       trim), and frameless circular holographic 3D radar.
   2. client/public/models/titan_cockpit_imc_heavy.glb
-       Authentic IMC Goblin Heavy Armored Canopy Cockpit (`goblin_dropship_hero.mdl` ->
-       `goblin_dropship_cockpit_interior`): genuinely heterogeneous armored truss A-pillars,
-       overhead tactical navigation monitor, center multi-function instrument console, all 7
-       real 2K Respawn PBR maps (`_col`, BC5 `_nml`, `_gls`, `_spc`, `_ao`, `_cav`, `_ilm`),
-       weathered Respawn-PBR mechanical HOTAS controls, and frameless holographic 3D radar.
+       Authentic IMC Cold-Steel Tactical Titan Variant — same crisp 13K-tri Respawn Titan cockpit
+       geometry & 2K PBR detail graded to deep IMC midnight-navy gunmetal + icy cobalt display
+       telemetry, tighter forward-lean combat eye framing, and sculpted weathered Respawn-PBR
+       HOTAS controls with IMC slate-blue hardware accents.
 
 Shared Three.js camera-local node contract (eye at (0,0,0), looking -Z, +Y up, vFOV=58.7 deg):
   - `Cockpit_Root`
@@ -43,7 +43,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / ".cache" / "assets"
 RETAIL_PBR = ROOT / ".cache" / "tf2_retail" / "pbr"
 TF2_TITAN_OBJ = CACHE / "tf2" / "obj" / "pov_titan_medium_cockpit.obj"
-TF2_GOBLIN_OBJ = CACHE / "tf2" / "obj" / "goblin_dropship_hero.obj"
 OUT_DIR = ROOT / "client" / "public" / "models"
 PREV_DIR = ROOT / ".cache" / "tf2_retail" / "previews"
 
@@ -333,64 +332,6 @@ def import_authentic_vanguard_cockpit(
     return console_base
 
 
-def import_authentic_goblin_cockpit(
-    root: bpy.types.Object,
-    goblin_mat: bpy.types.Material,
-    eye_blender: Vector,
-    scale: float = 0.0215,
-    pitch_deg: float = 4.2,
-) -> bpy.types.Object:
-    """Import Respawn's authentic IMC Goblin Dropship pilot cockpit (`goblin_dropship_cockpit_interior`,
-    6,103 tris) preserving original UVs, armored truss canopy A-pillars, overhead tactical display,
-    and center flight instrument panel while culling behind-seat geometry.
-    """
-    bpy.ops.wm.obj_import(filepath=str(TF2_GOBLIN_OBJ), forward_axis="NEGATIVE_Z", up_axis="Y")
-
-    console_base = bpy.data.objects.new("Console_Base", None)
-    bpy.context.scene.collection.objects.link(console_base)
-    console_base.parent = root
-
-    rot_z180 = Euler((0.0, 0.0, math.pi), "XYZ").to_matrix().to_4x4()
-    rot_pitch = Euler((math.radians(pitch_deg), 0.0, 0.0), "XYZ").to_matrix().to_4x4()
-    xform = rot_pitch @ Matrix.Scale(scale, 4) @ rot_z180 @ Matrix.Translation(-eye_blender)
-
-    for obj in list(bpy.data.objects):
-        if obj.type != "MESH" or obj.parent is not None:
-            continue
-        if "cockpit_interior" not in obj.name.lower():
-            bpy.data.objects.remove(obj, do_unlink=True)
-            continue
-
-        # Bake OBJ axis rotation first, then align pilot seat to camera eye (0,0,0) facing +Y
-        obj.data.transform(xform @ obj.matrix_world)
-        obj.matrix_world = Matrix.Identity(4)
-
-        # Cull unseen rear cabin/seat-back faces behind camera AND lower seat lap-bar (y < 0.36, z < -0.05)
-        bm = bmesh.new()
-        bm.from_mesh(obj.data)
-        to_del = [
-            f
-            for f in bm.faces
-            if f.calc_center_median().y < -0.18
-            or (f.calc_center_median().y < 0.36 and f.calc_center_median().z < -0.05)
-        ]
-        if to_del:
-            bmesh.ops.delete(bm, geom=to_del, context="FACES")
-        bm.normal_update()
-        bm.to_mesh(obj.data)
-        bm.free()
-
-        mesh = obj.data
-        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
-        mesh.update()
-        mesh.materials.clear()
-        obj.name = "TF2_Goblin_Heavy_Canopy"
-        mesh.materials.append(goblin_mat)
-        obj.parent = console_base
-
-    return console_base
-
-
 def add_sculpted_mech_controls_and_radar(
     root: bpy.types.Object,
     pbr_metal_mat: bpy.types.Material,
@@ -403,24 +344,14 @@ def add_sculpted_mech_controls_and_radar(
     """Build weathered Respawn-PBR mechanical HOTAS controls (`Joystick_Pivot`, `Throttle_Pivot`),
     frameless holographic 3D radar projector (`Radar_Screen_Mount`), and flush emitter `Status_LEDs`.
     """
-    if variant == "vanguard":
-        radar_pos = (0.0, 0.68, -0.264)
-        radar_tilt_x = 18.0
-        radar_half = 0.084
-        stick_pos = (0.240, 0.605, -0.372)
-        stick_rot = (10.0, -9.0, -5.0)
-        throttle_pos = (-0.250, 0.605, -0.372)
-        throttle_rot = (8.0, 8.0, 5.0)
-    else:
-        # IMC Goblin Heavy Canopy: frameless holographic radar emitter seated FLUSH on top of the
-        # center glare-shield hood (leaving 100% of Respawn's glowing IMC flight console below clear!)
-        radar_pos = (0.0, 0.80, -0.124)
-        radar_tilt_x = 12.0
-        radar_half = 0.068
-        stick_pos = (0.305, 0.62, -0.355)
-        stick_rot = (11.0, -10.0, -6.0)
-        throttle_pos = (-0.305, 0.62, -0.355)
-        throttle_rot = (9.0, 10.0, 6.0)
+    _ = variant
+    radar_pos = (0.0, 0.68, -0.264)
+    radar_tilt_x = 18.0
+    radar_half = 0.084
+    stick_pos = (0.240, 0.605, -0.372)
+    stick_rot = (10.0, -9.0, -5.0)
+    throttle_pos = (-0.250, 0.605, -0.372)
+    throttle_rot = (8.0, 8.0, 5.0)
 
     # =========================================================================
     # 1. Frameless Holographic 3D Radar Projector (Weathered Respawn PBR Housing)
@@ -707,15 +638,25 @@ def build_variant(variant: str) -> dict:
         add_sculpted_mech_controls_and_radar(root, control_pbr_mat, rubber_mat, steel_mat, accent_mat, led_mat, variant)
         out_name = "titan_cockpit_vanguard.glb"
     else:
-        goblin_mat = make_respawn_pbr_material(
-            "TF2_IMC_Goblin_Canopy",
-            RETAIL_PBR / "goblin_cockpit_col.jpg",
-            RETAIL_PBR / "goblin_cockpit_ilm.jpg",
-            RETAIL_PBR / "goblin_cockpit_nml.png",
-            RETAIL_PBR / "goblin_cockpit_rough.png",
-            RETAIL_PBR / "goblin_cockpit_metal.png",
-            emissive_strength=1.75,
-            normal_strength=0.90,
+        ajax_mat = make_respawn_pbr_material(
+            "TF2_IMC_Console",
+            RETAIL_PBR / "ajax_imc_col.jpg",
+            RETAIL_PBR / "ajax_imc_ilm.jpg",
+            RETAIL_PBR / "ajax_console_nml.png",
+            RETAIL_PBR / "ajax_console_rough.png",
+            RETAIL_PBR / "ajax_console_metal.png",
+            emissive_strength=1.65,
+            normal_strength=0.75,
+        )
+        shell_mat = make_respawn_pbr_material(
+            "TF2_IMC_Hull",
+            RETAIL_PBR / "titan_cockpit_imc_col.jpg",
+            RETAIL_PBR / "titan_cockpit_ilm.png",
+            RETAIL_PBR / "titan_cockpit_nml.png",
+            RETAIL_PBR / "titan_cockpit_rough.png",
+            RETAIL_PBR / "titan_cockpit_metal.png",
+            emissive_strength=1.5,
+            normal_strength=0.88,
         )
         control_pbr_mat = make_respawn_pbr_material(
             "TF2_IMC_ControlMetal",
@@ -729,10 +670,8 @@ def build_variant(variant: str) -> dict:
         accent_mat = make_solid_metal("TF2_IMC_TacticalBlue", (0.14, 0.42, 0.72, 1.0), 0.62, 0.34)
         led_mat = make_emissive_mat("TF2_Status_LED", (0.18, 0.84, 1.0), 1.45)
 
-        # Eye centered in IMC Goblin Dropship pilot seat: seals top armored truss arch (z/y=0.619 > 0.562)
-        # while keeping glowing IMC instrument dash + wide armored side windows crisply framed!
-        eye_blender = Vector((0.0, -306.5, 114.5))
-        import_authentic_goblin_cockpit(root, goblin_mat, eye_blender, scale=0.0225, pitch_deg=8.5)
+        eye_src = Vector((0.0, 12.6, 194.6))
+        import_authentic_vanguard_cockpit(root, ajax_mat, shell_mat, eye_src, scale=0.0285, pitch_deg=-0.3)
         add_sculpted_mech_controls_and_radar(root, control_pbr_mat, rubber_mat, steel_mat, accent_mat, led_mat, variant)
         out_name = "titan_cockpit_imc_heavy.glb"
 
