@@ -63,6 +63,7 @@ export class CockpitForegroundPass {
 
   private readonly gltfLoader: GLTFLoader;
   private readonly dracoLoader: DRACOLoader;
+  private readonly maxAnisotropy: number;
 
   // PBR lights for loaded Titanfall 2 `.glb` cockpits
   private readonly coupledHemi = new THREE.HemisphereLight(0x8bb4e8, 0x3b3344, 1.35);
@@ -101,11 +102,12 @@ export class CockpitForegroundPass {
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
 
     // Studio IBL environment so high-metallic titanium surfaces catch crisp specular reflections
+    this.maxAnisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
     if (renderer) {
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       this.scene.environment = envTex;
-      this.scene.environmentIntensity = 0.58;
+      this.scene.environmentIntensity = 0.68;
       pmrem.dispose();
     }
 
@@ -200,9 +202,11 @@ export class CockpitForegroundPass {
       `,
     });
 
-    // Shared tactical center-console 3D radar display ShaderMaterial (mounted inside GLB `Radar_Screen_Mount`)
+    // Frameless translucent holographic circular 3D radar display ShaderMaterial (`Radar_Screen_Mount`)
     this.radarScreenMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
       uniforms: {
         uRadarTex: { value: null as THREE.Texture | null },
         uHasRadar: { value: 0.0 },
@@ -229,49 +233,54 @@ export class CockpitForegroundPass {
           vec2 centered = vUv - vec2(0.5);
           float r = length(centered) * 2.0;
 
-          // Subtle dark LCD housing border outside circular radar bezel
-          vec3 bezelBg = vec3(0.012, 0.025, 0.04);
-          if (r > 0.97) {
-            gl_FragColor = vec4(bezelBg, 1.0);
-            return;
+          // Frameless circular Titanfall hologram: discard all pixels outside the circular bezel
+          if (r > 0.985) {
+            discard;
           }
 
           // Forward-up fan wedge (top of radar screen); edge0 < edge1 per GLSL ES spec
           float ang = atan(centered.x, centered.y);
-          float wedge = 1.0 - smoothstep(0.82, 1.16, abs(ang));
+          float wedge = 1.0 - smoothstep(0.78, 1.12, abs(ang));
 
-          vec3 base = vec3(0.018, 0.055, 0.088);
+          vec3 base = vec3(0.012, 0.046, 0.078);
           vec3 col = base;
+          float pointBoost = 0.0;
 
           if (uHasRadar > 0.5) {
             vec3 tex = texture2D(uRadarTex, vUv).rgb;
-            col = mix(base, tex, 0.88 + 0.12 * wedge);
+            pointBoost = clamp(max(tex.r, max(tex.g, tex.b)) * 1.35, 0.0, 1.0);
+            col = mix(base, tex, 0.86 + 0.14 * wedge);
           }
 
-          // Subtle tactical range rings + crosshair + fan sweep
-          float ring1 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.36));
-          float ring2 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.72));
+          // Tactical range rings + subtle crosshair + rotating holo sweep
+          float ring1 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.35));
+          float ring2 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.70));
           float crossH = 1.0 - smoothstep(0.004, 0.012, abs(centered.y));
           float crossV = 1.0 - smoothstep(0.004, 0.012, abs(centered.x));
-          col += vec3(0.06, 0.42, 0.48) * max(max(ring1, ring2), max(crossH, crossV) * 0.45) * 0.45;
+          float gridLine = max(max(ring1, ring2), max(crossH, crossV) * 0.45);
+          col += vec3(0.08, 0.50, 0.58) * gridLine * 0.52;
 
           float sweep = 0.5 + 0.5 * sin(ang * 2.0 - uTime * 2.6);
-          col += vec3(0.04, 0.34, 0.30) * sweep * wedge * 0.20;
+          col += vec3(0.05, 0.38, 0.36) * sweep * wedge * 0.22;
 
-          // Active [SPACE] scan pulse wave expanding inside radar display
+          // Active [SPACE] scan pulse wave expanding across hologram
+          float pulseBand = 0.0;
           if (uScanPulse > 0.005 && uScanPulse < 0.995) {
-            float pulseBand = 1.0 - smoothstep(0.02, 0.09, abs(r - uScanPulse));
-            col += vec3(0.20, 0.96, 1.0) * pulseBand * (1.0 - uScanPulse) * 0.85;
+            pulseBand = (1.0 - smoothstep(0.02, 0.09, abs(r - uScanPulse))) * (1.0 - uScanPulse);
+            col += vec3(0.24, 0.98, 1.0) * pulseBand * 0.95;
           }
 
           float danger = clamp(uCollisionRisk, 0.0, 1.0);
-          float rim = smoothstep(0.84, 0.97, r);
-          col = mix(col, vec3(1.0, 0.18, 0.10), rim * (0.18 + 0.82 * danger));
-          col += vec3(0.14, 0.82, 0.92) * smoothstep(0.92, 0.955, r) * (1.0 - smoothstep(0.955, 0.975, r));
+          float rimGlow = smoothstep(0.86, 0.96, r) * (1.0 - smoothstep(0.96, 0.985, r));
+          vec3 rimCol = mix(vec3(0.16, 0.88, 0.98), vec3(1.0, 0.20, 0.12), danger);
+          col += rimCol * rimGlow * (0.95 + 0.45 * danger);
+          col = mix(col, vec3(1.0, 0.18, 0.10), smoothstep(0.80, 0.97, r) * danger * 0.65);
 
-          // Subtle scanline texture
-          float scanline = 0.94 + 0.06 * sin(vUv.y * 180.0);
-          gl_FragColor = vec4(col * scanline, 1.0);
+          // Subtle holographic scanlines + clean circular edge feathering
+          float scanline = 0.92 + 0.08 * sin(vUv.y * 190.0);
+          float edgeMask = 1.0 - smoothstep(0.955, 0.985, r);
+          float alpha = clamp(0.66 + 0.22 * gridLine + 0.28 * pointBoost + 0.32 * rimGlow + 0.25 * pulseBand, 0.0, 0.96) * edgeMask;
+          gl_FragColor = vec4(col * scanline, alpha);
         }
       `,
     });
@@ -387,13 +396,23 @@ export class CockpitForegroundPass {
         for (const m of mats) {
           if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const std = m as THREE.MeshStandardMaterial;
-            std.envMapIntensity = 0.85;
-            if (std.emissiveMap) {
-              // Prevent ACES tone-mapping washout & ambient bounce so TF2 holo grids stay razor-sharp
+            std.envMapIntensity = 0.92;
+            // Enable 8x anisotropic filtering on authentic Respawn cockpit maps so oblique stencils stay razor-sharp
+            for (const tex of [std.map, std.emissiveMap, std.normalMap, std.roughnessMap, std.metalnessMap]) {
+              if (tex) {
+                tex.anisotropy = this.maxAnisotropy;
+                tex.needsUpdate = true;
+              }
+            }
+            if (std.emissiveMap && !std.map) {
+              // Dedicated emissive-only display mesh (legacy/custom GLB): prevent ACES ambient washout
               std.color.setRGB(0.05, 0.07, 0.09);
               std.roughness = 0.32;
               std.metalness = 0.05;
-              std.emissiveIntensity = 0.65;
+              std.emissiveIntensity = 0.75;
+            } else if (std.emissiveMap && std.map) {
+              // Authentic Respawn composite PBR atlas (albedo + backlit displays): preserve full baseColor!
+              std.emissiveIntensity = 1.25;
             }
             if (isStatus && !statusMaterials.includes(std)) {
               statusMaterials.push(std);
@@ -424,7 +443,7 @@ export class CockpitForegroundPass {
       variant === 'vanguard'
         ? 'TF2 Vanguard (BT-7274)'
         : variant === 'imc_heavy'
-          ? 'TF2 IMC Heavy Canopy'
+          ? 'TF2 IMC Tactical (Cold-Steel)'
           : url.split('/').pop() || 'Custom GLB';
   }
 
@@ -463,10 +482,10 @@ export class CockpitForegroundPass {
     const moveMag = Math.min(1.0, Math.hypot(params.motion.forward, params.motion.strafe));
     this.bobPhase += dt * (2.2 + moveMag * 7.2);
 
-    // Heavy mech chassis: slower hydraulic lag behind immediate pilot controls (+0.022 Y lift keeps full radar bezel above viewport edge)
+    // Heavy mech chassis: slower hydraulic lag behind immediate pilot controls
     this.tmpChassisPos.set(
       -params.motion.strafe * 0.015 + Math.sin(this.bobPhase * 0.5) * 0.0025 * moveMag,
-      0.022 + Math.abs(Math.cos(this.bobPhase)) * -0.008 * moveMag - 0.0018 * Math.sin(params.timeSec * 1.8),
+      Math.abs(Math.cos(this.bobPhase)) * -0.008 * moveMag - 0.0018 * Math.sin(params.timeSec * 1.8),
       params.motion.forward * 0.009
     );
     this.tmpChassisRot.set(
@@ -525,16 +544,16 @@ export class CockpitForegroundPass {
 
     this.coupledHemi.color.copy(params.lights.skyColor);
     this.coupledHemi.groundColor.copy(params.lights.groundColor);
-    this.coupledHemi.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 2.1 : 1.55) : 0.0;
+    this.coupledHemi.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 2.25 : 1.65) : 0.0;
 
     this.coupledKey.color.copy(params.lights.keyColor);
     this.coupledKey.position.copy(params.lights.keyDir).multiplyScalar(2.4);
-    this.coupledKey.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 3.2 : 2.35) : 0.0;
+    this.coupledKey.intensity = useCoupled ? (this.lightingMode === 'coupled' ? 3.4 : 2.5) : 0.0;
 
-    this.builtinFill.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 2.4 : 0.95) : 0.0;
-    this.builtinRim.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 1.65 : 0.55) : 0.0;
+    this.builtinFill.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 2.6 : 1.15) : 0.0;
+    this.builtinRim.intensity = useBuiltin ? (this.lightingMode === 'builtin' ? 1.75 : 0.62) : 0.0;
     this.scene.environmentIntensity =
-      this.lightingMode === 'coupled' ? 0.35 : this.lightingMode === 'builtin' ? 0.72 : 0.58;
+      this.lightingMode === 'coupled' ? 0.42 : this.lightingMode === 'builtin' ? 0.78 : 0.68;
 
     // Collision alert red interior bounce & diegetic LED strips
     const risk = THREE.MathUtils.clamp(params.collisionRisk, 0.0, 1.0);
