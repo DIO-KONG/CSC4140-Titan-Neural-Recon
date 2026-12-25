@@ -63,9 +63,9 @@ Real-time causal video world models such as \texttt{LingBot-World 2.0} synthesiz
 \end{abstract}
 \vspace{0.3em}
 \begin{center}
-  \includegraphics[width=0.84\textwidth]{figures/fig_visual_showcase.jpg}
+  \includegraphics[width=0.80\textwidth]{figures/fig_visual_showcase.jpg}
   \captionsetup{hypcap=false}
-  \captionof{figure}{\textbf{Live 60\,FPS WebGL2 hybrid rendering across our four CG coupling channels.} (a)~BT-7274 Vanguard Draco \texttt{.glb} cockpit over a Blender Cycles calibrated sector with hybrid PBR lighting and recessed 3D point-cloud radar. (b)~IMC Heavy canopy in a nocturnal depot with pure background-coupled lighting and native \emph{Titanfall~2} holographic monitor grids. (c)~Real-time 5-tap AMD FidelityFX CAS split-screen comparison (raw bilinear left vs.\ CAS right) with the collapsible \texttt{[H]} engineering telemetry drawer. (d)~Synchronized soft-collision interior crimson bounce lighting (\texttt{RISK 0.85}), red status LEDs, and expanding tactical sonar pulse ring mirrored inside the cockpit radar.}
+  \captionof{figure}{\textbf{Live 60\,FPS WebGL2 hybrid rendering across our four CG coupling channels.} (a)~Authentic \emph{Titanfall~2} BT-7274 Vanguard Draco \texttt{.glb} cockpit (2K retail RPAK/StarPak PBR textures + 3-panel seam frame) with hybrid lighting and frameless circular holographic 3D radar. (b)~IMC Cold-Steel cockpit in a nocturnal depot under pure background-coupled lighting. (c)~Real-time 5-tap AMD FidelityFX CAS split-screen (raw bilinear left vs.\ CAS right) with the \texttt{[H]} telemetry drawer. (d)~Synchronized collision crimson interior bounce (\texttt{RISK 0.85}), red status LEDs, and expanding sonar pulse ring mirrored inside the radar.}
   \label{fig:teaser}
 \end{center}
 \vspace{0.45em}
@@ -139,10 +139,10 @@ Evaluating $H = K \Delta R K^{-1}$ per-fragment avoids the diagonal interpolatio
 To counter soft upscaling from $832{\times}464$ without GPU-heavy neural super-resolution, Pass~1 integrates a 5-tap \textbf{AMD FidelityFX Contrast-Adaptive Sharpening (CAS)} kernel in the same fragment shader. Using local min/max luminance envelopes $(\mathbf{m}, \mathbf{M})$ over the 4-connected neighborhood, adaptive weights $\mathbf{w} = -\sqrt{\mathrm{clamp}(\min(\mathbf{m}, 1{-}\mathbf{M})/\mathbf{M})}\,/\,\mathrm{mix}(8,5,s)$ sharpen crisp edges while suppressing ringing on flat skies, toggleable live in \texttt{ON / SPLIT / OFF} modes (Fig.~\ref{fig:teaser}c).
 
 \subsection{Pass 2: Depth-Isolated PBR Cockpit \& Light Coupling}
-After \texttt{renderer.clearDepth()}, Pass~2 renders camera-local 3D mech cockpits decompiled from authentic \emph{Titanfall~2} engineering geometry (\texttt{pov\_titan\_medium\_cockpit.mdl} v53, reconstructed with Poly Haven CC0 smooth metallic PBR maps, native decoded holographic monitor grids, and Draco compression):
+After \texttt{renderer.clearDepth()}, Pass~2 renders camera-local 3D mech cockpits preserving untouched \emph{Titanfall~2} interior geometry (\texttt{pov\_titan\_medium\_cockpit.mdl} v53, retaining original UVs and iconic 3-panel hexagonal display seam frame) paired with authentic 2K PBR maps extracted from retail RPAK~v7/StarPak archives (\texttt{ajax\_cockpit\_console\_pov} \& \texttt{titan\_cockpit}: Spec/Gloss and BC5 normal converted to glTF~2.0 Metallic-Roughness + screen-masked Sobel micro-relief normals, rendered with $8\times$ anisotropic filtering and Draco compression):
 \begin{itemize}
-  \item \textbf{Vanguard (BT-7274)}: $0.427\,\text{MiB}$, $15{,}102$ triangles, open panoramic visibility (${\sim}76\%$ clear viewport).
-  \item \textbf{IMC Heavy Canopy}: $0.444\,\text{MiB}$, $15{,}133$ triangles, reinforced armored A-pillars and upper visor brow (${\sim}68\%$ clear viewport) that naturally frame homography edge margins.
+  \item \textbf{Vanguard (BT-7274)}: $1.333\,\text{MiB}$, $13{,}821$ triangles, warm Militia olive-titanium chassis with original backlit monitors, copper cable looms, and orange SRS HOTAS accents.
+  \item \textbf{IMC Cold-Steel Tactical}: $1.351\,\text{MiB}$, $13{,}821$ triangles, cold gunmetal-navy steel grading, icy cobalt display telemetry, and tighter forward-lean combat framing.
 \end{itemize}
 
 Three coupled CG techniques ground the 3D cockpit inside the 2D neural video:
@@ -155,7 +155,7 @@ Three coupled CG techniques ground the 3D cockpit inside the 2D neural video:
 \subsection{Pass 0: Bounded-FOV 3D Reconstruction \& Cockpit Radar}
 Early global incremental point clouds suffered two failure modes on live cloud rollouts: queue lag locked points inside the initial $\pm 45^\circ$ FOV, and dense near-ground points exhausted the $2000$-point wire budget while omitting upper foliage and distant structures. Our \textbf{Option~A Egocentric Bounded-FOV Sliding Window} (\texttt{server/recon\_3d.py}) resolves both via: (1)~dropping stale pending keyframes so \texttt{LingBot-Map 2.0} always processes the latest camera view, (2)~retaining a $4$-step sliding window culled to radius $4.0\,d_{\text{ref}}$ and frustum margin $\pm 15^\circ$, (3)~multi-view voxel consensus ($\text{hit}{\ge}2$, $\text{conf}{\ge}1.5$) for robust torso-band collision checks while including $\text{hit}{=}1$ current-frame points for zero blind spots during rapid turns, and (4)~spherical $(\text{az}{\times}\text{el})$ stratified snapshot sampling.
 
-On the client, Pass~0 converts \texttt{points\_xyz} and \texttt{pose\_map\_c2w} via $B{=}\mathrm{diag}(1,-1,-1)$, rendering perspective-attenuated circular point sprites ($\text{discard if } \|\mathbf{p}_{\text{coord}}{-}0.5\|^2 > 0.25$) and a wireframe camera frustum into an offscreen $256{\times}256$ \texttt{WebGLRenderTarget}. This render target binds directly onto the cockpit GLB's recessed \texttt{Radar\_Screen\_Mount} mesh via a custom tactical radar shader with range rings and synchronized sonar pulse waves (Fig.~\ref{fig:teaser}d).
+On the client, Pass~0 converts \texttt{points\_xyz} and \texttt{pose\_map\_c2w} via $B{=}\mathrm{diag}(1,-1,-1)$, rendering perspective-attenuated circular point sprites ($\text{discard if } \|\mathbf{p}_{\text{coord}}{-}0.5\|^2 > 0.25$) and a wireframe camera frustum into an offscreen $256{\times}256$ \texttt{WebGLRenderTarget}. This render target binds directly onto the cockpit GLB's frameless translucent holographic \texttt{Radar\_Screen\_Mount} disk via an alpha-discarding circular GLSL shader with concentric range rings and synchronized sonar pulse waves (Fig.~\ref{fig:teaser}d).
 
 \section{Closed-Loop Gameplay \& Calibrated Assets}
 \begin{figure*}[t]
