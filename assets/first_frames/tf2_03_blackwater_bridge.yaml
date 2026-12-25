@@ -1,0 +1,47 @@
+# tf2_03_blackwater_bridge.yaml — Black Water — Dam Approach
+# Real in-game Titanfall 2 capture (mp_black_water_canal, 2560x1440 -> 832x464 Lanczos, cl_fovScale=1.0534 -> hFOV=90 deg, no HUD)
+# Protocol alignment: docs/protocol.md v0.2 (uses 1.0s Intro Calibration Sweep for auto metric scale)
+
+session_id: tf2_03_blackwater_bridge
+title: "Black Water — Dam Approach"
+subtitle: "TF2 In-Game (hFOV=90°) · Paved IMC fortress bridge & misty alpine cliff dam"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/tf2_03_blackwater_bridge.png
+client_preview: "/levels/tf2_03_blackwater_bridge.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.4
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  source_engine: "Titanfall 2 (Source Hor+, cl_fovScale=1.0534, 2560x1440)"
+
+prompt: >-
+  First-person view advancing straight across a wide weathered IMC concrete security road bridge with yellow center lane lines, armored industrial gatehouses and utility crates flanking both sides, leading directly toward a colossal futuristic hydroelectric fortress carved into towering misty mountain cliffs under cool overcast skies, realistic Titanfall 2 game footage, no HUD.
+
+stage_prompts:
+  - "Cool mountain fog drifts lower across the Black Water bridge while fortress floodlights power up along the dam."
+  - "Cold Frontier drizzle dampens the asphalt bridge, reflecting crisp steel-blue lights from the hydroelectric fortress."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.58
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "Gate T-7 Checkpoint"
+    - "Bridge Security Hub"
+    - "Hydro Dam Core"

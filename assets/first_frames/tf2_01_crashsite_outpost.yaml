@@ -1,0 +1,47 @@
+# tf2_01_crashsite_outpost.yaml — Typhon Crash Site — Outpost
+# Real in-game Titanfall 2 capture (mp_crashsite3, 2560x1440 -> 832x464 Lanczos, cl_fovScale=1.0534 -> hFOV=90 deg, no HUD)
+# Protocol alignment: docs/protocol.md v0.2 (uses 1.0s Intro Calibration Sweep for auto metric scale)
+
+session_id: tf2_01_crashsite_outpost
+title: "Typhon Crash Site — Outpost"
+subtitle: "TF2 In-Game (hFOV=90°) · Tactical drop pods & alien canyon corridor"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/tf2_01_crashsite_outpost.png
+client_preview: "/levels/tf2_01_crashsite_outpost.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.4
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  source_engine: "Titanfall 2 (Source Hor+, cl_fovScale=1.0534, 2560x1440)"
+
+prompt: >-
+  First-person view moving forward along a rugged alien canyon trail on Planet Typhon, weathered metallic sci-fi tactical outpost pods with glowing blue beacon lamps flanking both sides of the dirt path, stratified gray sandstone cliffs and lush green alien trees ahead under crisp overcast Frontier daylight, realistic Titanfall 2 sci-fi game footage, no HUD.
+
+stage_prompts:
+  - "Drifting mist and distant orbital smoke sweep across the Typhon canyon cliffs as Militia uplink lamps pulse brighter."
+  - "Golden Frontier sunlight breaks through the high canyon clouds, casting sharp metallic glints across the outpost pods."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.56
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "SRS Pod Telemetry"
+    - "Canyon Ridge Relay"
+    - "Drop-Zone Uplink"

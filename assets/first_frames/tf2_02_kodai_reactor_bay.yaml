@@ -1,0 +1,47 @@
+# tf2_02_kodai_reactor_bay.yaml — Forwardbase Kodai — Bay 03
+# Real in-game Titanfall 2 capture (mp_forwardbase_kodai, 2560x1440 -> 832x464 Lanczos, cl_fovScale=1.0534 -> hFOV=90 deg, no HUD)
+# Protocol alignment: docs/protocol.md v0.2 (uses 1.0s Intro Calibration Sweep for auto metric scale)
+
+session_id: tf2_02_kodai_reactor_bay
+title: "Forwardbase Kodai — Bay 03"
+subtitle: "TF2 In-Game (hFOV=90°) · Dark-to-bright IMC Titan hangar & fiery floor trench"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/tf2_02_kodai_reactor_bay.png
+client_preview: "/levels/tf2_02_kodai_reactor_bay.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.4
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  source_engine: "Titanfall 2 (Source Hor+, cl_fovScale=1.0534, 2560x1440)"
+
+prompt: >-
+  First-person view advancing down a massive shadowed IMC military Titan hangar bay, heavy white-and-orange industrial steel walls stamped 03, stacked metallic cargo crates on the left, glowing molten orange exhaust trench down the center floor leading straight into a brightly sunlit canyon exit archway, realistic sci-fi game lighting, no HUD.
+
+stage_prompts:
+  - "Amber reactor warning strobes pulse across Bay 03 steel ribs as warm heat shimmer rises from the floor trench."
+  - "Bright desert daylight floods deeper into the IMC hangar bay as blast doors vent faint industrial steam."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.52
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "Reactor Trench Node"
+    - "Bay 03 Blast Core"
+    - "Hangar Exit Beacon"

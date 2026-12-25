@@ -1,0 +1,47 @@
+# tf2_04_kodai_control_ridge.yaml — Kodai Ridge — Control 03
+# Real in-game Titanfall 2 capture (mp_forwardbase_kodai, 2560x1440 -> 832x464 Lanczos, cl_fovScale=1.0534 -> hFOV=90 deg, no HUD)
+# Protocol alignment: docs/protocol.md v0.2 (uses 1.0s Intro Calibration Sweep for auto metric scale)
+
+session_id: tf2_04_kodai_control_ridge
+title: "Kodai Ridge — Control 03"
+subtitle: "TF2 In-Game (hFOV=90°) · Sun-drenched amber highlands & cliffside mega-bunker"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/tf2_04_kodai_control_ridge.png
+client_preview: "/levels/tf2_04_kodai_control_ridge.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.4
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  source_engine: "Titanfall 2 (Source Hor+, cl_fovScale=1.0534, 2560x1440)"
+
+prompt: >-
+  First-person view crossing a sun-drenched golden-amber IMC forwardbase rooftop ridge with weathered steel blast grates and dry highland scrub, facing a colossal 03 CONTROL concrete military fortress built directly into towering desert cliffs flanked by massive white industrial silos, warm dusty sunlit haze, realistic sci-fi game footage, no HUD.
+
+stage_prompts:
+  - "Warm ochre dust clouds blow across the Kodai rooftop grates as golden afternoon sunlight intensifies on Control 03."
+  - "Late-day Frontier sunset shifts the desert cliffs into deep copper and amber hues across the IMC silos."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.58
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "Roof Array Alpha"
+    - "Silo Perimeter Node"
+    - "Control 03 Gate"

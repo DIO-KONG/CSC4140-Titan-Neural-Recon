@@ -1,0 +1,47 @@
+# tf2_06_macallan_crashsite.yaml — Typhon — MCS James Macallan
+# Real in-game Titanfall 2 capture (sp_crashsite, 2560x1440 -> 832x464 Lanczos, cl_fovScale=1.0534 -> hFOV=90 deg, no HUD)
+# Protocol alignment: docs/protocol.md v0.2 (uses 1.0s Intro Calibration Sweep for auto metric scale)
+
+session_id: tf2_06_macallan_crashsite
+title: "Typhon — MCS James Macallan"
+subtitle: "TF2 Campaign (hFOV=90°) · Lush alien jungle ruins & crashed Militia carrier"
+size: "832x464"
+fps: 16
+num_frames: 16
+num_inference_steps: 4
+guidance_scale: 1.0
+enable_3d_map: true
+
+first_frame: assets/first_frames/tf2_06_macallan_crashsite.png
+client_preview: "/levels/tf2_06_macallan_crashsite.png"
+
+camera_intrinsics:
+  width: 832
+  height: 464
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+  cam_height_m: 2.4
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  source_engine: "Titanfall 2 (Source Hor+, cl_fovScale=1.0534, 2560x1440)"
+
+prompt: >-
+  First-person view advancing through a dramatic sunlit alien jungle canyon on Planet Typhon, mossy boulders, tropical palms and stone ruin slabs flanking a misty clearing with a weathered green Vanguard Titan standing near the rocky overlook and the colossal crashed hull of the MCS James Macallan starship looming through volumetric sunbeams, realistic Titanfall 2 footage, no HUD.
+
+stage_prompts:
+  - "Volumetric shafts of Typhon sunlight pierce through the jungle canopy as faint mist swirls below the crashed carrier."
+  - "Distant emergency beacons flicker across the hull of the MCS James Macallan over the lush alien canyon."
+
+gameplay:
+  hp_max: 100
+  time_limit_s: 180
+  collision_risk_threshold: 0.55
+  damage_per_hit: 12
+  damage_cooldown_s: 1.2
+  artifacts_total: 3
+  scan_cooldown_s: 3.0
+  exploration_thresholds: [0.18, 0.36, 0.55]
+  beacon_labels:
+    - "SRS Drop Beacon"
+    - "Macallan Black-Box"
+    - "Vanguard Link Point"
