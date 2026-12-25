@@ -290,10 +290,10 @@ def generate_optionA_validation() -> None:
 def generate_visual_showcase() -> None:
     """2x2 labeled multi-panel plate of curated live WebGL2 authentic Titanfall 2 captures."""
     panels = [
-        (CAPTURES_DIR / "shot_vanguard_hybrid_dusk.png", "(a) Authentic TF2 Vanguard (BT-7274) · Hybrid PBR · Holo Radar"),
-        (CAPTURES_DIR / "shot_imc_coupled_night.png", "(b) Authentic TF2 IMC Cold-Steel · Coupled Night Lighting"),
+        (CAPTURES_DIR / "shot_vanguard_hybrid_dusk.png", "(a) Authentic BT-7274 Vanguard · Weathered HOTAS · Hybrid PBR"),
+        (CAPTURES_DIR / "shot_imc_coupled_night.png", "(b) Heterogeneous IMC Goblin Heavy Canopy · Coupled Night PBR"),
         (CAPTURES_DIR / "shot_vanguard_cas_split.png", "(c) 5-Tap AMD FidelityFX CAS Split-Screen & [H] Telemetry"),
-        (CAPTURES_DIR / "shot_imc_alert_pulse.png", "(d) Collision Bounce Light (Risk 0.85) & Synchronized Pulse Wave"),
+        (CAPTURES_DIR / "shot_imc_alert_pulse.png", "(d) IMC Goblin Collision Bounce (Risk 0.85) & Synced Pulse Wave"),
     ]
     pw, ph = 800, 450
     pad = 14
