@@ -197,6 +197,60 @@ def main() -> None:
     save_gray(tc_metal, "titan_cockpit_metal.png")
     save_rgb(tc_ilm, "titan_cockpit_ilm.png")
 
+    # =========================================================================
+    # 4. Authentic IMC Goblin Dropship Cockpit Interior (All 7 Real 2K PBR Maps!)
+    # =========================================================================
+    gob_dir = ROOT / ".cache" / "tf2_retail" / "png_goblin"
+    gob_prefix = "models_vehicles_r2_aircraft_goblin_dropship_goblin_dropship_cockpit_interior"
+    if (gob_dir / f"{gob_prefix}_col.png").exists():
+        def load_gob(suffix: str, size: tuple[int, int]) -> np.ndarray:
+            im = Image.open(gob_dir / f"{gob_prefix}_{suffix}.png").convert("RGB")
+            if im.size != size:
+                im = im.resize(size, Image.Resampling.LANCZOS)
+            return np.asarray(im, dtype=np.float32) / 255.0
+
+        g_col = load_gob("col", (1536, 1536))
+        g_gls = load_gob("gls", (1024, 1024))
+        g_spc = load_gob("spc", (1024, 1024))
+        g_ao = load_gob("ao", (1536, 1536))
+        g_cav = load_gob("cav", (1536, 1536))
+        g_nml = load_gob("nml", (1024, 1024))
+        g_ilm = load_gob("ilm", (1536, 1536))
+
+        # Combine 1536px baseColor with AO + Cavity and cool IMC steel grading
+        g_spc_15 = load_gob("spc", (1536, 1536))
+        g_gls_15 = load_gob("gls", (1536, 1536))
+        g_base_srgb, _, _ = spec_gloss_to_metal_rough(g_col, g_spc_15, g_gls_15, g_ao)
+        cav_lum = g_cav[..., 0]
+        g_base_srgb = np.clip(g_base_srgb * (0.72 + 0.28 * cav_lum[..., None]), 0.0, 1.0)
+        # Gentle lift on dark metal ribs + subtle cool IMC steel-blue tone
+        g_lifted = np.power(g_base_srgb, 0.85) * 1.18
+        g_lifted[..., 0] *= 0.94
+        g_lifted[..., 1] *= 0.99
+        g_lifted[..., 2] *= 1.10
+
+        # Metal & roughness at 1024px from true Respawn Spec/Gloss
+        _, g_metal, g_rough = spec_gloss_to_metal_rough(load_gob("col", (1024, 1024)), g_spc, g_gls)
+        # Keep metallic gunmetal crisp while avoiding mirror-like noise
+        g_rough = np.clip(g_rough, 0.22, 0.86)
+        g_nml_gl = reconstruct_bc5_normal_gl(g_nml, flip_y=True)
+
+        # Colorize Respawn's monochrome _ilm mask using crisp IMC tactical cyan + original screen pigments
+        ilm_mask = np.max(g_ilm, axis=-1)
+        ilm_clean = np.clip((ilm_mask - 0.04) / 0.16, 0.0, 1.0)
+        # Boost colored LED indicators from g_col while giving white/gray radar graphics vivid ice-cyan glow
+        col_sat = np.max(g_col, axis=-1) - np.min(g_col, axis=-1)
+        sat_weight = np.clip(col_sat * 3.5, 0.0, 1.0)
+        cyan_tint = np.array([0.28, 0.88, 1.0], dtype=np.float32)
+        tinted = g_col * 1.55 * sat_weight[..., None] + cyan_tint[None, None, :] * (1.0 - sat_weight[..., None])
+        g_ilm_rgb = np.clip(g_ilm * tinted * 1.35 * ilm_clean[..., None], 0.0, 1.0)
+
+        save_rgb(g_lifted, "goblin_cockpit_col.jpg", quality=92)
+        save_rgb(g_ilm_rgb, "goblin_cockpit_ilm.jpg", quality=92)
+        save_rgb(g_nml_gl, "goblin_cockpit_nml.png")
+        save_gray(g_rough, "goblin_cockpit_rough.png")
+        save_gray(g_metal, "goblin_cockpit_metal.png")
+
 
 if __name__ == "__main__":
     main()

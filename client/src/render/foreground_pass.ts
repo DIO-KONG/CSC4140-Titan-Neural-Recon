@@ -443,7 +443,7 @@ export class CockpitForegroundPass {
       variant === 'vanguard'
         ? 'TF2 Vanguard (BT-7274)'
         : variant === 'imc_heavy'
-          ? 'TF2 IMC Tactical (Cold-Steel)'
+          ? 'TF2 IMC Goblin Heavy Canopy'
           : url.split('/').pop() || 'Custom GLB';
   }
 
