@@ -651,3 +651,66 @@ def test_query_only_refreshes_current_fov_without_mutating_voxels() -> None:
     assert recon._persistent_in_rollout == 2
     assert len(recon._vmap._voxels) == vox_after_prefix
     assert any(tuple(c) == (255, 0, 0) for c in captured[-1].points_rgb)
+
+
+def test_prefix_baseline_prevents_initial_explored_ratio_saturation() -> None:
+    """Regression test for real G4 d_ref~0.22 bug where fine voxels saturated explored_ratio=1.0 on Update #1."""
+    H, W = 72, 128
+    # Realistic G4 LingBot-Map 2.0 scale (d_ref ~ 0.22, wide depth ramp across 90 deg FOV)
+    K = np.array([[W * 0.5, 0.0, W * 0.5], [0.0, W * 0.5, H * 0.5], [0.0, 0.0, 1.0]], dtype=np.float32)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    depth_base = (0.14 + 0.55 * (yy / H) + 0.08 * np.sin(xx * 0.1)).astype(np.float32)
+    conf_base = np.full((H, W), 2.2, dtype=np.float32)
+    rgb = np.full((H, W, 3), 120, dtype=np.uint8)
+
+    vmap = TemporalVoxelMap(
+        conf_threshold=1.15,
+        collision_conf_threshold=1.5,
+        min_hits=2,
+        pixel_stride=2,
+        target_explored_cells=180,
+        explore_cell_dref=0.25,
+        prefix_baseline_ratio=0.06,
+    )
+    vmap.calibrate_from_prefix([depth_base, depth_base], [conf_base, conf_base])
+    assert vmap.d_ref is not None and 0.20 <= vmap.d_ref <= 0.60
+
+    # Integrate an 8-frame prefix facing +Z (simulating 1.0s intro sweep producing thousands of fine voxels)
+    for step in range(8):
+        T = np.eye(4, dtype=np.float32)
+        T[0, 3] = 0.004 * step
+        T[2, 3] = 0.002 * step
+        vmap.integrate(depth_base, conf_base, rgb, K, T, epoch=1, prune=(step == 7))
+    vmap.mark_prefix_baseline()
+
+    _, _, exp_after_prefix, consensus = vmap.snapshot()
+    assert consensus > 500  # Dense fine 3D voxels still preserved
+    # Must start at clean 6% baseline (< Beacon #1 threshold 0.16..0.20), NOT 1.0!
+    assert math.isclose(exp_after_prefix, 0.06, abs_tol=1e-4)
+
+    # Standing still with repeat views of the same frustum must NOT unlock exploration
+    T_idle = np.eye(4, dtype=np.float32)
+    T_idle[0, 3] = 0.028
+    T_idle[2, 3] = 0.014
+    for _ in range(3):
+        vmap.integrate(depth_base, conf_base, rgb, K, T_idle)
+    _, _, exp_idle, _ = vmap.snapshot()
+    assert exp_idle < 0.12
+
+    # Turning around (+90 deg, +180 deg, +270 deg) + advancing must grow explored_ratio substantially
+    for yaw_deg in (90.0, 180.0, 270.0):
+        rad = math.radians(yaw_deg)
+        T_turn = np.eye(4, dtype=np.float32)
+        T_turn[:3, :3] = np.array(
+            [[math.cos(rad), 0.0, math.sin(rad)], [0.0, 1.0, 0.0], [-math.sin(rad), 0.0, math.cos(rad)]],
+            dtype=np.float32,
+        )
+        T_turn[0, 3] = 0.10 * math.sin(rad)
+        T_turn[2, 3] = 0.10 * math.cos(rad)
+        # Two persistent frames per heading so new coarse tiles reach consensus (min_hits=2)
+        vmap.integrate(depth_base, conf_base, rgb, K, T_turn)
+        vmap.integrate(depth_base, conf_base, rgb, K, T_turn)
+    _, _, exp_turned, _ = vmap.snapshot()
+    assert exp_turned > 0.25
+    assert exp_turned <= 1.0
+

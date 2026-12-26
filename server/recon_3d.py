@@ -70,7 +70,9 @@ class ReconConfig:
     max_voxels: int = 40000
     max_stream_points: int = 2000
     max_persistent_keyframes: int = 300  # Stay inside 320-view video RoPE sweet spot
-    target_explored_cells: int = 1000
+    target_explored_cells: int = 180  # New coarse 2D (explore_cell_dref * d_ref) cells beyond initial prefix for 100%
+    explore_cell_dref: float = 0.25  # Coarse 2D exploration tile width in d_ref units (decoupled from fine 3D voxels)
+    prefix_baseline_ratio: float = 0.06  # Post-intro baseline explored_ratio (< Beacon #1 threshold 0.16..0.20)
     emit_min_interval_s: float = 0.45
     d_ref_min_valid_ratio: float = 0.01
     d_ref_fallback_quantile: float = 0.80
@@ -161,7 +163,9 @@ class TemporalVoxelMap:
         pixel_stride: int = 4,
         max_voxels: int = 40000,
         max_stream_points: int = 2000,
-        target_explored_cells: int = 1000,
+        target_explored_cells: int = 180,
+        explore_cell_dref: float = 0.25,
+        prefix_baseline_ratio: float = 0.06,
         d_ref_min_valid_ratio: float = 0.01,
         d_ref_fallback_quantile: float = 0.80,
         voxel_size_ratio: float = 0.015,
@@ -195,6 +199,8 @@ class TemporalVoxelMap:
         self.max_voxels = max_voxels
         self.max_stream_points = max_stream_points
         self.target_explored_cells = max(1, target_explored_cells)
+        self.explore_cell_dref = max(0.02, float(explore_cell_dref))
+        self.prefix_baseline_ratio = min(0.5, max(0.0, float(prefix_baseline_ratio)))
         self.d_ref_min_valid_ratio = d_ref_min_valid_ratio
         self.d_ref_fallback_quantile = d_ref_fallback_quantile
         self.voxel_size_ratio = voxel_size_ratio
@@ -228,7 +234,9 @@ class TemporalVoxelMap:
         self._epoch: int = 0
         # key=(vx, vy, vz) -> [view_hits, point_count, sx, sy, sz, sr, sg, sb, last_epoch, solid_hits]
         self._voxels: dict[tuple[int, int, int], list[float]] = {}
+        # Scale-invariant coarse 2D exploration cells `(floor(x / cell), floor(z / cell))` where `cell = explore_cell_dref * d_ref`
         self._visited_cells_2d: set[tuple[int, int]] = set()
+        self._prefix_explored_cells: int | None = None
         self._latest_query_xyz: np.ndarray | None = None
         self._latest_query_rgb: np.ndarray | None = None
         self._last_pose_map: np.ndarray = np.eye(4, dtype=np.float32)
@@ -243,6 +251,7 @@ class TemporalVoxelMap:
     def clear(self) -> None:
         self._voxels.clear()
         self._visited_cells_2d.clear()
+        self._prefix_explored_cells = None
         self._latest_query_xyz = None
         self._latest_query_rgb = None
         self.d_ref = None
@@ -253,6 +262,38 @@ class TemporalVoxelMap:
         self._last_nearest_norm = 8.0
         self._smooth_risk = 0.0
         self._raw_near_streak = 0
+
+    def _explore_cell_2d(self, px: float, pz: float) -> tuple[int, int]:
+        """Quantize world-space `(X, Z)` onto the `d_ref`-normalized coarse 2D exploration grid.
+
+        Decoupling exploration tiles (`cell = explore_cell_dref * d_ref`) from fine 3D surface
+        voxels (`voxel_size = max(0.005, 0.015 * d_ref)`) prevents a single initial frustum from
+        saturating `explored_ratio` to `1.0` and keeps coverage invariant to `d_ref` scale.
+        """
+        cell = max(1e-4, self.explore_cell_dref * (self.d_ref or 1.0))
+        return (int(math.floor(px / cell)), int(math.floor(pz / cell)))
+
+    def mark_prefix_baseline(self) -> int:
+        """Freeze post-prefix coarse cell count so steady-state `explored_ratio` measures new exploration.
+
+        Called once when the initial 8-frame calibration prefix completes (before player input),
+        anchoring initial coverage at `prefix_baseline_ratio` (default `0.06`, strictly below
+        Beacon #1 thresholds `0.16..0.20`) regardless of open-canyon vs. tight-corridor geometry.
+        """
+        min_h = float(self.min_hits)
+        for acc in self._voxels.values():
+            if acc[0] >= min_h and acc[1] > 0.0:
+                self._visited_cells_2d.add(self._explore_cell_2d(acc[2] / acc[1], acc[4] / acc[1]))
+        self._prefix_explored_cells = len(self._visited_cells_2d)
+        return self._prefix_explored_cells
+
+    def compute_explored_ratio(self) -> float:
+        """Compute monotonic `explored_ratio` in `[0, 1]` from cumulative coarse 2D cells."""
+        if self._prefix_explored_cells is not None:
+            new_cells = max(0, len(self._visited_cells_2d) - self._prefix_explored_cells)
+            base = self.prefix_baseline_ratio
+            return float(min(1.0, base + (1.0 - base) * (new_cells / self.target_explored_cells)))
+        return float(min(1.0, len(self._visited_cells_2d) / self.target_explored_cells))
 
     def get_output_scale(self) -> float:
         """Return export scale factor (1/d_ref normalized, or metric meters/unit when anchored)."""
@@ -481,8 +522,8 @@ class TemporalVoxelMap:
                         acc[9] += solid_inc
                     else:
                         acc.append(acc[0] - 1.0 + solid_inc)
-                if acc[0] >= min_h:
-                    self._visited_cells_2d.add((key[0], key[2]))
+                if acc[0] >= min_h and acc[1] > 0.0:
+                    self._visited_cells_2d.add(self._explore_cell_2d(acc[2] / acc[1], acc[4] / acc[1]))
 
             if prune and self.enable_frustum_pruning:
                 self._prune_ego_window(self._last_pose_map)
@@ -728,11 +769,13 @@ class TemporalVoxelMap:
     def snapshot(self) -> tuple[list[list[float]], list[list[int]], float, int]:
         """Return angular-stratified local FOV `(points_xyz, points_rgb, explored_ratio, consensus_count)`."""
         min_h = float(self.min_hits)
-        consensus_keys = [k for k, acc in self._voxels.items() if acc[0] >= min_h]
-        for k in consensus_keys:
-            self._visited_cells_2d.add((k[0], k[2]))
-        consensus_count = len(consensus_keys)
-        explored_ratio = float(min(1.0, len(self._visited_cells_2d) / self.target_explored_cells))
+        consensus_count = 0
+        for acc in self._voxels.values():
+            if acc[0] >= min_h:
+                consensus_count += 1
+                if acc[1] > 0.0:
+                    self._visited_cells_2d.add(self._explore_cell_2d(acc[2] / acc[1], acc[4] / acc[1]))
+        explored_ratio = self.compute_explored_ratio()
 
         epoch_f = float(self._epoch)
         eligible = [
@@ -829,6 +872,8 @@ class StreamingRecon3D:
             max_voxels=config.max_voxels,
             max_stream_points=config.max_stream_points,
             target_explored_cells=config.target_explored_cells,
+            explore_cell_dref=config.explore_cell_dref,
+            prefix_baseline_ratio=config.prefix_baseline_ratio,
             d_ref_min_valid_ratio=config.d_ref_min_valid_ratio,
             d_ref_fallback_quantile=config.d_ref_fallback_quantile,
             voxel_size_ratio=config.voxel_size_ratio,
@@ -1061,6 +1106,8 @@ class StreamingRecon3D:
         conf = np.where(yy > H * 0.25, 2.5, 1.0).astype(np.float32)
         T = np.asarray(pose_cmd, dtype=np.float32)
         nearest_norm, risk = self._vmap.integrate(depth, conf, rgb_u8, K, T)
+        if self._frames_in_rollout == 2 and self._vmap._prefix_explored_cells is None:
+            self._vmap.mark_prefix_baseline()
         recon_ms = (time.perf_counter() - t0) * 1000.0
         self._maybe_emit(chunk_id, T, nearest_norm, risk, recon_ms, force=(self._frames_in_rollout <= 2))
 
@@ -1177,6 +1224,8 @@ class StreamingRecon3D:
             else:
                 self.query_only_frames += 1
                 nearest_norm, risk = self._vmap.query_only(d, c, K, last_T, rgb_u8=batch_rgbs[j])
+        if n_out > 1 and not self._prefix_complete:
+            self._vmap.mark_prefix_baseline()
         self._prefix_complete = True
 
         self._maybe_emit(chunk_id, last_T, nearest_norm, risk, recon_ms, force=(n_out > 1))

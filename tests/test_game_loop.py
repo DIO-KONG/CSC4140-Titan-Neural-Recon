@@ -234,3 +234,59 @@ def test_ws_server_dry_game_state_and_metric_depth_anchor() -> None:
             engine.close()
 
     asyncio.run(_run())
+
+
+def _pose_at(x: float, y: float, z: float) -> list[list[float]]:
+    return [
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, y],
+        [0.0, 0.0, 1.0, z],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
+def test_game_loop_blocks_standing_still_cheese_even_if_explored_saturated() -> None:
+    """Regression test: player cannot stand still and spam Space 3x to win in 9s."""
+    clk = FakeClock(200.0)
+    cfg = GameLoopConfig(
+        artifacts_total=3,
+        scan_cooldown_s=3.0,
+        exploration_thresholds=(0.18, 0.36, 0.55),
+        min_travel_per_beacon=0.20,
+        min_explore_gain_per_beacon=0.08,
+        pose_step_deadband=0.015,
+    )
+    gl = GameLoopManager(cfg, clock=clk)
+
+    # 1) Normal post-prefix baseline (0.06) + stationary odometry jitter (< 0.015) cannot capture Beacon #1
+    for i in range(10):
+        jitter = 0.008 if (i % 2 == 0) else 0.0
+        gl.on_map_update(explored_ratio=0.06, collision_risk=0.0, pose_map_c2w=_pose_at(jitter, 0.0, jitter))
+    out0 = gl.on_ability("radar_pulse")
+    assert not out0.captured
+    assert gl._travel_since_beacon == 0.0
+
+    # 2) Even if explored_ratio suddenly saturates to 1.0 (e.g. legacy replay), standing still
+    #    can at most lock Beacon #1; Beacon #2 MUST be rejected until player physically moves!
+    clk.advance(3.5)
+    gl.on_map_update(explored_ratio=1.0, collision_risk=0.0, pose_map_c2w=_pose_at(0.0, 0.0, 0.0))
+    out1 = gl.on_ability("radar_pulse")
+    assert out1.captured and out1.state["artifacts_found"] == 1
+
+    # Stand still with minor jitter after cooldown -> MUST NOT lock Beacon #2
+    clk.advance(3.5)
+    for i in range(6):
+        j = 0.009 if (i % 2 == 0) else 0.0
+        gl.on_map_update(explored_ratio=1.0, collision_risk=0.0, pose_map_c2w=_pose_at(j, 0.0, 0.0))
+    out2_blocked = gl.on_ability("radar_pulse")
+    assert not out2_blocked.captured
+    assert out2_blocked.state["artifacts_found"] == 1
+    assert "ALREADY SCANNED" in out2_blocked.state["active_event"]
+
+    # Walk genuinely (>= 0.20 units in small 0.01 increments -> anchor hysteresis accumulates smoothly!)
+    clk.advance(3.5)
+    for step in range(1, 25):
+        gl.on_map_update(explored_ratio=1.0, collision_risk=0.0, pose_map_c2w=_pose_at(0.0, 0.0, 0.01 * step))
+    out2_ok = gl.on_ability("radar_pulse")
+    assert out2_ok.captured and out2_ok.state["artifacts_found"] == 2
+

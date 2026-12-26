@@ -35,7 +35,12 @@ class GameLoopConfig:
     artifacts_total: int = 3
     scan_cooldown_s: float = 3.0
     exploration_thresholds: tuple[float, ...] = (0.18, 0.36, 0.55)
-    min_travel_per_beacon: float = 0.45
+    # Calibrated to d_ref-normalized pose_map_c2w (real G4 walking moves ~0.025..0.05 units/s)
+    min_travel_per_beacon: float = 0.20
+    # Minimum additional explored_ratio required after a prior beacon if player hasn't walked min_travel_per_beacon
+    min_explore_gain_per_beacon: float = 0.08
+    # Anchor-based hysteresis deadband ignoring sub-1.5% d_ref stationary odometry jitter
+    pose_step_deadband: float = 0.015
     stage_prompts: tuple[str, ...] = (
         "Golden dust storm rises across the valley as ancient monolith runes glow intensely.",
         "Twilight deepens and radiant cyan energy beams arc across the horizon.",
@@ -64,7 +69,9 @@ class GameLoopConfig:
             artifacts_total=max(1, int(gp.get("artifacts_total", 3))),
             scan_cooldown_s=max(0.2, float(gp.get("scan_cooldown_s", 3.0))),
             exploration_thresholds=tuple(float(x) for x in thresholds),
-            min_travel_per_beacon=float(gp.get("min_travel_per_beacon", 0.45)),
+            min_travel_per_beacon=max(0.05, float(gp.get("min_travel_per_beacon", 0.20))),
+            min_explore_gain_per_beacon=max(0.01, float(gp.get("min_explore_gain_per_beacon", 0.08))),
+            pose_step_deadband=max(0.0, float(gp.get("pose_step_deadband", 0.015))),
             stage_prompts=tuple(str(x) for x in stage_prompts),
             beacon_labels=tuple(str(x) for x in beacon_labels),
         )
@@ -113,7 +120,9 @@ class GameLoopManager:
         self._last_damage_at: float = -1e9
         self._last_scan_at: float = -1e9
         self._last_pose_xyz: tuple[float, float, float] | None = None
-        self._last_beacon_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._odometry_anchor_xyz: tuple[float, float, float] | None = None
+        self._last_beacon_xyz: tuple[float, float, float] | None = None
+        self._explored_at_last_beacon: float = 0.0
         self._travel_since_beacon: float = 0.0
         self._total_travel: float = 0.0
         self._exploration_bonus_score: int = 0
@@ -225,12 +234,19 @@ class GameLoopManager:
                         float(pose_map_c2w[2][3]),
                     )
                     if all(math.isfinite(v) for v in cur):
-                        if self._last_pose_xyz is not None:
-                            step = math.dist(cur, self._last_pose_xyz)
-                            # Ignore scale reset jumps > 4.0 units
-                            if 0.0 < step < 4.0:
-                                self._travel_since_beacon += step
-                                self._total_travel += step
+                        if self._odometry_anchor_xyz is None:
+                            self._odometry_anchor_xyz = cur
+                        else:
+                            delta = math.dist(cur, self._odometry_anchor_xyz)
+                            # Ignore scale-reset jumps >= 4.0 units; apply hysteresis deadband so
+                            # stationary visual-odometry jitter (< pose_step_deadband) accumulates 0.0
+                            # while genuine slow walking advances the anchor once delta >= deadband.
+                            if delta >= 4.0:
+                                self._odometry_anchor_xyz = cur
+                            elif delta >= self.cfg.pose_step_deadband:
+                                self._travel_since_beacon += delta
+                                self._total_travel += delta
+                                self._odometry_anchor_xyz = cur
                         self._last_pose_xyz = cur
                 except (IndexError, TypeError, ValueError):
                     pass
@@ -294,18 +310,39 @@ class GameLoopManager:
 
             matched = False
             confidence = 0.0
+            has_novelty = True
             if self._vlm_judge is not None:
                 matched, confidence = self._vlm_judge(target_label)
             else:
-                # Deterministic spatial-novelty + 3D exploration progress referee (0 extra VRAM)
+                # Deterministic spatial-novelty + 3D exploration progress referee (0 extra VRAM).
+                # 1) Cumulative base progress blends mapped coverage and travel (clamping travel
+                #    at 1.0 so tiny displacement cannot unlock at near-zero exploration).
+                # 2) Anti-cheese per-beacon novelty gate for Beacon #2+: even if `explored_ratio`
+                #    already reached 1.0, capturing another beacon requires either +min_explore_gain
+                #    newly mapped terrain OR >= min_travel_per_beacon real 3D displacement since
+                #    the previous beacon lock (eliminates standing-still Space spam).
                 explore_prog = self.max_explored_ratio / max(threshold, 0.05)
-                travel_prog = self._travel_since_beacon / max(self.cfg.min_travel_per_beacon, 0.1)
-                combined = max(explore_prog, 0.55 * explore_prog + 0.65 * travel_prog)
-                if combined >= 0.85:
-                    matched = True
-                    confidence = min(0.97, 0.78 + 0.14 * min(combined, 1.3))
+                travel_prog = self._travel_since_beacon / max(self.cfg.min_travel_per_beacon, 0.05)
+                new_explore = max(0.0, self.max_explored_ratio - self._explored_at_last_beacon)
+                novelty_explore_prog = new_explore / max(self.cfg.min_explore_gain_per_beacon, 0.01)
+
+                base_prog = max(
+                    min(explore_prog, 1.3),
+                    0.55 * min(explore_prog, 1.3) + 0.55 * min(travel_prog, 1.0),
+                )
+                if self.artifacts_found > 0:
+                    novelty_prog = max(novelty_explore_prog, travel_prog)
+                    has_novelty = novelty_prog >= 1.0
                 else:
-                    confidence = min(0.64, 0.25 + 0.45 * combined)
+                    novelty_prog = max(explore_prog, travel_prog)
+                    has_novelty = True
+
+                if base_prog >= 0.85 and has_novelty:
+                    matched = True
+                    confidence = min(0.97, 0.78 + 0.14 * min(base_prog, 1.3))
+                else:
+                    eff_prog = min(base_prog, novelty_prog) if not has_novelty else base_prog
+                    confidence = min(0.64, 0.25 + 0.45 * min(eff_prog, 1.0))
 
             self.vlm_label = target_label
             self.vlm_confidence = confidence
@@ -314,9 +351,11 @@ class GameLoopManager:
             if matched:
                 self.artifacts_found += 1
                 self._beacon_score += 400
+                self._explored_at_last_beacon = self.max_explored_ratio
                 self._travel_since_beacon = 0.0
                 if self._last_pose_xyz is not None:
                     self._last_beacon_xyz = self._last_pose_xyz
+                    self._odometry_anchor_xyz = self._last_pose_xyz
 
                 if self.artifacts_found >= self.cfg.artifacts_total:
                     self.status = "won"
@@ -341,9 +380,15 @@ class GameLoopManager:
                     captured=True,
                 )
 
-            need_pct = int(round(threshold * 100))
-            self.active_event = (
-                f"WEAK SIGNAL ({confidence * 100:.0f}%) — ADVANCE FURTHER TO LOCK {target_label.upper()} "
-                f"(TARGET {need_pct}% MAPPED)"
-            )
+            if not has_novelty:
+                self.active_event = (
+                    f"SECTOR ALREADY SCANNED ({confidence * 100:.0f}%) — "
+                    f"ADVANCE TO NEW TERRAIN TO LOCK {target_label.upper()}"
+                )
+            else:
+                need_pct = int(round(threshold * 100))
+                self.active_event = (
+                    f"WEAK SIGNAL ({confidence * 100:.0f}%) — ADVANCE FURTHER TO LOCK {target_label.upper()} "
+                    f"(TARGET {need_pct}% MAPPED)"
+                )
             return AbilityOutcome(state=self._snapshot_unlocked(t), captured=False)
