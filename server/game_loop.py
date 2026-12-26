@@ -36,6 +36,10 @@ class GameLoopConfig:
     scan_cooldown_s: float = 3.0
     exploration_thresholds: tuple[float, ...] = (0.18, 0.36, 0.55)
     min_travel_per_beacon: float = 0.45
+    treasure_capture_radius: float = 0.8
+    treasure_hint_radius: float = 3.0
+    # Offsets in the initial map camera frame, in map units.
+    treasure_offsets: tuple[tuple[float, float, float], ...] = ((1.1, 0.0, 4.3), (-2.0, 0.0, 6.3), (5.0, 0.0, -7.0))
     stage_prompts: tuple[str, ...] = (
         "Golden dust storm rises across the valley as ancient monolith runes glow intensely.",
         "Twilight deepens and radiant cyan energy beams arc across the horizon.",
@@ -53,6 +57,16 @@ class GameLoopConfig:
         thresholds = gp.get("exploration_thresholds") or [0.18, 0.36, 0.55]
         stage_prompts = raw.get("stage_prompts") or list(cls.stage_prompts)
         beacon_labels = gp.get("beacon_labels") or list(cls.beacon_labels)
+        raw_offsets = gp.get("treasure_offsets")
+        offsets = cls.treasure_offsets
+        if isinstance(raw_offsets, list):
+            try:
+                parsed = tuple(tuple(float(v) for v in p) for p in raw_offsets)
+                if all(len(p) == 3 and all(math.isfinite(v) for v in p) for p in parsed):
+                    offsets = parsed
+            except (TypeError, ValueError):
+                pass
+        capture_radius = max(0.05, float(gp.get("treasure_capture_radius", 0.8)))
         return cls(
             session_id=str(raw.get("session_id", path.stem)),
             title=str(raw.get("title", path.stem)),
@@ -65,6 +79,9 @@ class GameLoopConfig:
             scan_cooldown_s=max(0.2, float(gp.get("scan_cooldown_s", 3.0))),
             exploration_thresholds=tuple(float(x) for x in thresholds),
             min_travel_per_beacon=float(gp.get("min_travel_per_beacon", 0.45)),
+            treasure_capture_radius=capture_radius,
+            treasure_hint_radius=max(capture_radius, float(gp.get("treasure_hint_radius", 3.0))),
+            treasure_offsets=offsets,
             stage_prompts=tuple(str(x) for x in stage_prompts),
             beacon_labels=tuple(str(x) for x in beacon_labels),
         )
@@ -113,6 +130,8 @@ class GameLoopManager:
         self._last_damage_at: float = -1e9
         self._last_scan_at: float = -1e9
         self._last_pose_xyz: tuple[float, float, float] | None = None
+        self._treasure_positions: list[tuple[float, float, float]] = []
+        self._captured_targets: set[int] = set()
         self._last_beacon_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._travel_since_beacon: float = 0.0
         self._total_travel: float = 0.0
@@ -154,8 +173,15 @@ class GameLoopManager:
         idx = min(self.artifacts_found, len(self.cfg.exploration_thresholds) - 1)
         return self.cfg.exploration_thresholds[idx]
 
+    def _nearest_treasure_unlocked(self) -> tuple[int, float] | None:
+        if self._last_pose_xyz is None or not self._treasure_positions:
+            return None
+        candidates = ((i, math.dist(self._last_pose_xyz, p)) for i, p in enumerate(self._treasure_positions) if i not in self._captured_targets)
+        return min(candidates, key=lambda item: item[1], default=None)
+
     def _snapshot_unlocked(self, now: float) -> dict[str, Any]:
         self.score = self._beacon_score + self._exploration_bonus_score + self._clear_bonus_score
+        nearest = self._nearest_treasure_unlocked() if self.status == "playing" and not self.free_roam else None
         return {
             "type": "game_state",
             "status": self.status,
@@ -164,6 +190,9 @@ class GameLoopManager:
             "score": int(self.score),
             "artifacts_found": int(self.artifacts_found),
             "artifacts_total": int(self.cfg.artifacts_total),
+            "treasure_distance": round(nearest[1], 4) if nearest else None,
+            "treasure_capture_radius": self.cfg.treasure_capture_radius,
+            "treasure_hint_radius": self.cfg.treasure_hint_radius,
             "explored_ratio": round(float(self.max_explored_ratio), 4),
             "time_remaining_s": round(self._time_remaining_unlocked(now), 2),
             "scan_cooldown_s": round(self._scan_cooldown_unlocked(now), 2),
@@ -232,6 +261,10 @@ class GameLoopManager:
                                 self._travel_since_beacon += step
                                 self._total_travel += step
                         self._last_pose_xyz = cur
+                        if not self._treasure_positions and len(self.cfg.treasure_offsets) >= self.cfg.artifacts_total:
+                            rotation = [[float(pose_map_c2w[r][c]) for c in range(3)] for r in range(3)]
+                            if all(math.isfinite(v) for row in rotation for v in row):
+                                self._treasure_positions = [tuple(cur[r] + sum(rotation[r][c] * offset[c] for c in range(3)) for r in range(3)) for offset in self.cfg.treasure_offsets[:self.cfg.artifacts_total]]
                 except (IndexError, TypeError, ValueError):
                     pass
 
@@ -291,27 +324,29 @@ class GameLoopManager:
 
             target_label = self._next_beacon_label_unlocked()
             threshold = self._next_explore_threshold_unlocked()
-
+            spatial = len(self.cfg.treasure_offsets) >= self.cfg.artifacts_total
+            nearest = self._nearest_treasure_unlocked() if spatial else None
             matched = False
             confidence = 0.0
-            if self._vlm_judge is not None:
+            if spatial:
+                matched = nearest is not None and nearest[1] <= self.cfg.treasure_capture_radius
+                if nearest and self.cfg.beacon_labels:
+                    target_label = self.cfg.beacon_labels[min(nearest[0], len(self.cfg.beacon_labels) - 1)]
+            elif self._vlm_judge is not None:
                 matched, confidence = self._vlm_judge(target_label)
             else:
-                # Deterministic spatial-novelty + 3D exploration progress referee (0 extra VRAM)
                 explore_prog = self.max_explored_ratio / max(threshold, 0.05)
                 travel_prog = self._travel_since_beacon / max(self.cfg.min_travel_per_beacon, 0.1)
                 combined = max(explore_prog, 0.55 * explore_prog + 0.65 * travel_prog)
-                if combined >= 0.85:
-                    matched = True
-                    confidence = min(0.97, 0.78 + 0.14 * min(combined, 1.3))
-                else:
-                    confidence = min(0.64, 0.25 + 0.45 * combined)
-
-            self.vlm_label = target_label
+                matched = combined >= 0.85
+                confidence = min(0.97, 0.78 + 0.14 * min(combined, 1.3)) if matched else min(0.64, 0.25 + 0.45 * combined)
+            self.vlm_label = "" if spatial else target_label
             self.vlm_confidence = confidence
 
             triggered_prompt: str | None = None
             if matched:
+                if spatial and nearest is not None:
+                    self._captured_targets.add(nearest[0])
                 self.artifacts_found += 1
                 self._beacon_score += 400
                 self._travel_since_beacon = 0.0

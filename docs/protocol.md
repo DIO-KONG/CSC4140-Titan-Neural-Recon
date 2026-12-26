@@ -214,6 +214,7 @@
 }
 ```
 
+- 可选字段 treasure_distance 为玩家到最近未收集宝物的欧氏距离，单位与 pose_map_c2w 一致，未知时为 null。treasure_capture_radius 和 treasure_hint_radius 使用相同单位。服务端以捕捉半径判定声纳收集。默认宝物偏移相对首个有效地图位姿，可通过关卡 YAML 的 gameplay.treasure_offsets、treasure_capture_radius、treasure_hint_radius 设置。生成画面中的宝物外观需与这些虚拟位置另行对齐。
 - 具体玩法字段与胜负判定规则由团队（尤其 Member C 与 Member B）协商细化，可按需通过向后兼容的可选字段扩展。
 
 ---

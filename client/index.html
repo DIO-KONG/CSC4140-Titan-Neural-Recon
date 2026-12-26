@@ -8,6 +8,7 @@
   <body class="faction-vanguard">
     <div id="app">
       <canvas id="webgl-canvas"></canvas>
+      <div id="treasure-proximity" aria-hidden="true"></div>
 
       <!-- Subtle curved visor horizon/pitch reference arcs (diegetic helmet parallax) -->
       <div id="visor-arcs" aria-hidden="true">
@@ -214,6 +215,20 @@
           <div class="modal-kicker">FRONTIER MILITIA SRS // LINGBOT-WORLD 2.0 + LINGBOT-MAP 2.0</div>
           <h1>TITANFALL DEPLOYMENT // SECTOR &amp; CHASSIS</h1>
           <p class="modal-sub">Select a calibrated 16:9 sector (hFOV=90° · 6 in-game Titanfall 2 captures + 2 Blender OpenEXR metric-depth refs) and Titan cockpit.</p>
+
+          <div class="section-label">MISSION BRIEFING</div>
+
+          <div class="mission-rules">
+            <p>Mission Objective: Find and collect three hidden treasures on the map</p>
+            <ul>
+              <li>When approaching the treasure, the edges of the screen will flicker with yellow light</li>
+              <li>Press Space to emit sonar, scan and collect nearby treasures</li>
+              <li>Use WASD to move, and Q/E to climb and descend</li>
+              <li>Avoid obstacles and protect the cockpit</li>
+              <li>Collect all three treasures to complete the task</li>
+              <li>Enjoy your trip!</li>
+            </ul>
+          </div>
 
           <div class="section-label">SELECT TITAN CHASSIS</div>
           <div id="modal-chassis-grid" class="chassis-grid">
