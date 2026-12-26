@@ -139,6 +139,9 @@ export interface GameStateMsg {
   score: number;
   artifacts_found: number;
   artifacts_total: number;
+  treasure_distance?: number | null;
+  treasure_capture_radius?: number;
+  treasure_hint_radius?: number;
   explored_ratio?: number;
   time_remaining_s: number;
   scan_cooldown_s?: number;
