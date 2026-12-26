@@ -77,6 +77,9 @@ export class BackgroundPass {
         uScanPulse: { value: 0.0 },
         uHasFrame: { value: 0.0 },
         uCollisionRisk: { value: 0.0 },
+        uBeaconProximity: { value: 0.0 },
+        uBeaconInRange: { value: 0.0 },
+        uBeaconAccent: { value: new THREE.Color(0xff9d1c) },
         uTime: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -97,6 +100,9 @@ export class BackgroundPass {
         uniform float uScanPulse;
         uniform float uHasFrame;
         uniform float uCollisionRisk;
+        uniform float uBeaconProximity;
+        uniform float uBeaconInRange;
+        uniform vec3 uBeaconAccent;
         uniform float uTime;
         varying vec2 vUv;
 
@@ -173,12 +179,25 @@ export class BackgroundPass {
             col += scanTint * (ringBand * 0.55 + trail * 0.14) * fade;
           }
 
-          // Subtle peripheral vignette + collision alert pulse
+          // Subtle peripheral vignette + collision alert pulse + Pass-1 tactical beacon signal halo
+          // Rendered strictly in Pass 1 behind the depth-isolated 3D PBR cockpit (never washes over armor).
           float dist = length(vUv - vec2(0.5));
           float vig = smoothstep(0.32, 0.85, dist);
           float pulse = 0.82 + 0.18 * sin(uTime * 11.0);
           vec3 alertTint = vec3(0.80, 0.06, 0.04) * pulse;
           col = mix(col, alertTint, vig * clamp(uCollisionRisk, 0.0, 1.0) * 0.58);
+
+          if (uBeaconProximity > 0.01) {
+            float safeFactor = 1.0 - smoothstep(0.35, 0.62, uCollisionRisk);
+            float beaconVig = smoothstep(0.38, 0.85, dist);
+            float bHz = mix(0.8, 3.0, clamp(uBeaconProximity, 0.0, 1.0));
+            float bWave = 0.40 + 0.60 * (0.5 + 0.5 * sin(uTime * bHz * 6.2831853));
+            float lockBreath = 0.86 + 0.14 * sin(uTime * 6.5);
+            float glowStrength = uBeaconInRange > 0.5
+              ? (0.42 * lockBreath)
+              : (0.28 * clamp(uBeaconProximity, 0.0, 1.0) * bWave);
+            col += uBeaconAccent * beaconVig * glowStrength * safeFactor;
+          }
 
           gl_FragColor = vec4(col, 1.0);
         }
@@ -217,12 +236,20 @@ export class BackgroundPass {
     hasFrame: boolean;
     collisionRisk: number;
     scanPulse: number;
+    beaconProximity?: number;
+    beaconInRange?: boolean;
+    beaconAccentHex?: number;
     timeSec: number;
   }): void {
     this.material.uniforms.uDeltaR.value.copy(params.deltaR);
     this.material.uniforms.uHasFrame.value = params.hasFrame ? 1.0 : 0.0;
     this.material.uniforms.uCollisionRisk.value = params.collisionRisk;
     this.material.uniforms.uScanPulse.value = params.scanPulse;
+    this.material.uniforms.uBeaconProximity.value = THREE.MathUtils.clamp(params.beaconProximity ?? 0.0, 0.0, 1.0);
+    this.material.uniforms.uBeaconInRange.value = params.beaconInRange ? 1.0 : 0.0;
+    if (params.beaconAccentHex !== undefined) {
+      this.material.uniforms.uBeaconAccent.value.setHex(params.beaconAccentHex);
+    }
     this.material.uniforms.uCasStrength.value = this.casMode === 'off' ? 0.0 : this.casStrength;
     this.material.uniforms.uCasSplit.value = this.casMode === 'split' ? 1.0 : 0.0;
     this.material.uniforms.uTime.value = params.timeSec;

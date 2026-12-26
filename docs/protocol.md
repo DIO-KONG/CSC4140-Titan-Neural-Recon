@@ -204,16 +204,36 @@
   "type": "game_state",
   "status": "playing | won | lost",
   "hp": 85,
+  "hp_max": 100,
   "score": 1200,
   "artifacts_found": 2,
   "artifacts_total": 3,
+  "explored_ratio": 0.42,
   "time_remaining_s": 142.5,
-  "active_event": "Signal detected! Environmental shift...",
-  "vlm_label": "glowing_crystal",
-  "vlm_confidence": 0.89
+  "scan_cooldown_s": 0.0,
+  "active_event": "SIGNAL LOCKED: OUTPOST UPLINK ALPHA (1/3) +400",
+  "vlm_label": "Outpost Uplink Alpha",
+  "vlm_confidence": 0.91,
+  "stage_idx": 1,
+  "free_roam": false,
+  "session_id": "tf2_01_crashsite_outpost",
+  "active_beacon_xyz": [0.11, 0.0, 0.28],
+  "active_beacon_label": "Resonance Core Beta",
+  "beacon_distance": 0.24,
+  "beacon_bearing_rad": 0.37,
+  "beacon_capture_radius": 0.14,
+  "beacon_hint_radius": 0.50,
+  "beacon_proximity": 0.72,
+  "beacon_in_range": false
 }
 ```
 
+- 可选空间信标字段（均在 `pose_map_c2w` 同一 OpenCV 世界坐标系与输出尺度下定义，向后兼容）：
+  - `active_beacon_xyz`：`[x, y, z]` 当前激活信标的世界系 3D 坐标（由服务端前向扇区 + 点云避障生成器按 `LingBot-Map 2.0` 实机尺度逐个生成；无激活信标/通关/自由漫游时为 `null`）；前端可直接经 $B=\mathrm{diag}(1,-1,-1)$ 投射进驾驶舱 3D 全息雷达。
+  - `active_beacon_label`：当前目标信标名称。
+  - `beacon_distance` / `beacon_capture_radius` / `beacon_hint_radius`：玩家到当前信标的 3D 欧氏距离、声纳锁定半径与接近提示半径（与 `pose_map_c2w` 同单位）。
+  - `beacon_bearing_rad`：信标相对当前 `pose_map_c2w` 朝向的水平带符号方位角（弧度，$[-\pi, \pi]$，`+` 右、`-` 左），用于驱动顶部罗盘目标菱形。
+  - `beacon_proximity`（`0.0 ~ 1.0`）与 `beacon_in_range`（`bool`）：归一化信号接近度与可捕获标志，驱动 Pass 1 GLSL 战术信号反馈与准星锁定态。
 - 具体玩法字段与胜负判定规则由团队（尤其 Member C 与 Member B）协商细化，可按需通过向后兼容的可选字段扩展。
 
 ---

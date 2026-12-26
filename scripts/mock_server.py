@@ -916,6 +916,8 @@ async def handle_client(
                         collision_risk=float(map_msg["collision_risk"]),
                         nearest_obstacle_dist=float(map_msg["nearest_obstacle_dist"]),
                         pose_map_c2w=map_msg["pose_map_c2w"],
+                        points_xyz=map_msg["points_xyz"],
+                        spatial_scale=8.0,
                     )
                     state.hp = gstate["hp"]
                     state.score = gstate["score"]

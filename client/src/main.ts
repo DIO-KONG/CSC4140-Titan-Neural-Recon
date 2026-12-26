@@ -70,9 +70,18 @@ const demoPulseOverride =
   demoPulseParam !== null && Number.isFinite(Number(demoPulseParam))
     ? Math.max(0, Math.min(1, Number(demoPulseParam)))
     : null;
+const demoProxParam = params.get('demo_prox');
+const demoProxOverride =
+  demoProxParam !== null && Number.isFinite(Number(demoProxParam))
+    ? Math.max(0, Math.min(1, Number(demoProxParam)))
+    : null;
+const demoLockOverride = params.get('demo_lock') === '1';
 if (demoRiskOverride !== null) {
   latestCollisionRisk = demoRiskOverride;
 }
+let latestBeaconProximity = demoProxOverride ?? 0.0;
+let latestBeaconInRange = demoLockOverride;
+let latestBeaconXyz: [number, number, number] | null = null;
 let renderFrameCount = 0;
 let renderFpsTimerMs = performance.now();
 let measuredRenderFps = 0;
@@ -92,6 +101,7 @@ function syncAllToggles(): void {
     lightingMode: foregroundPass.lightingMode,
     modelLabel: foregroundPass.loadedLabel,
   });
+  radarPass.updateBeacon(latestBeaconXyz, latestBeaconProximity, latestBeaconInRange, activeFactionAccentHex());
 }
 
 function triggerScanPulse(): void {
@@ -103,9 +113,16 @@ function triggerScanPulse(): void {
   }
 }
 
+function activeFactionAccentHex(): number {
+  return foregroundPass.activeVariant === 'imc_heavy' ? 0x38d6ff : 0xff9d1c;
+}
+
 function triggerReset(): void {
   const now = performance.now();
   latestCollisionRisk = 0.0;
+  latestBeaconProximity = demoProxOverride ?? 0.0;
+  latestBeaconInRange = demoLockOverride;
+  latestBeaconXyz = null;
   framePacer.clear();
   radarPass.clear();
   hud.clearError();
@@ -227,7 +244,22 @@ const wsClient = new RealtimeWsClient(defaultWsUrl, {
     hud.updateMapTelemetry(effMsg);
   },
   onGameState: (msg) => {
-    hud.updateGameState(msg);
+    const active = msg.status === 'playing' && !msg.free_roam && Array.isArray(msg.active_beacon_xyz);
+    const rawProx = active ? Math.max(0, Math.min(1, Number(msg.beacon_proximity ?? 0))) : 0.0;
+    const rawLock = active && Boolean(msg.beacon_in_range);
+    latestBeaconProximity = demoProxOverride !== null ? Math.max(demoProxOverride, rawProx) : rawProx;
+    latestBeaconInRange = demoLockOverride || rawLock;
+    latestBeaconXyz = active ? (msg.active_beacon_xyz as [number, number, number]) : null;
+    radarPass.updateBeacon(latestBeaconXyz, latestBeaconProximity, latestBeaconInRange, activeFactionAccentHex());
+    hud.updateGameState(
+      demoProxOverride !== null || demoLockOverride
+        ? {
+            ...msg,
+            beacon_proximity: latestBeaconProximity,
+            beacon_in_range: latestBeaconInRange,
+          }
+        : msg
+    );
   },
 });
 
@@ -417,6 +449,11 @@ window.addEventListener('resize', () => {
 
 wsClient.connect(defaultWsUrl);
 
+// Open the Titanfall Deployment + Protocol 2 Briefing overlay on startup while live /health & stream initialize
+if (!params.get('preview_bg') && params.get('no_modal') !== '1') {
+  hud.setMissionModalOpen(true);
+}
+
 function animate(nowMs: number): void {
   requestAnimationFrame(animate);
   const dtSec = Math.min((nowMs - lastTickMs) / 1000, 0.1);
@@ -453,11 +490,15 @@ function animate(nowMs: number): void {
   const scanPulse = demoPulseOverride !== null ? demoPulseOverride : liveScanPulse;
 
   const deltaR = cameraCtrl.computeResidualRotation(paced.ackEventId, paced.poseC2W, nowMs);
+  const accentHex = activeFactionAccentHex();
   backgroundPass.update({
     deltaR,
     hasFrame: previewHasStaticFrame || framePacer.hasDisplayedFrame,
     collisionRisk: latestCollisionRisk,
     scanPulse,
+    beaconProximity: latestBeaconProximity,
+    beaconInRange: latestBeaconInRange,
+    beaconAccentHex: accentHex,
     timeSec: nowMs / 1000,
   });
 
@@ -468,6 +509,8 @@ function animate(nowMs: number): void {
       motion,
       collisionRisk: latestCollisionRisk,
       scanPulse,
+      beaconProximity: latestBeaconProximity,
+      beaconInRange: latestBeaconInRange,
       lights: lightSampler,
     });
   }

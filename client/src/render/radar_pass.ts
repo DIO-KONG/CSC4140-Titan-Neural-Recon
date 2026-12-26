@@ -47,6 +47,21 @@ export class RadarPass {
   private readonly trailGeometry = new THREE.BufferGeometry();
   private trailCount = 0;
 
+  // Active 3D spatial beacon rendered in the same LingBot-Map OpenCV -> OpenGL coordinate frame
+  private readonly beaconGroup = new THREE.Group();
+  private readonly beaconDiamond: THREE.Mesh;
+  private readonly beaconDiamondMat: THREE.MeshBasicMaterial;
+  private readonly beaconRing: THREE.Mesh;
+  private readonly beaconRingMat: THREE.MeshBasicMaterial;
+  private readonly beaconLine: THREE.Line;
+  private readonly beaconLinePositions = new Float32Array(6);
+  private readonly beaconLineMat: THREE.LineBasicMaterial;
+  private readonly beaconPosGl = new THREE.Vector3();
+  private hasActiveBeacon = false;
+  private beaconProximity = 0.0;
+  private beaconInRange = false;
+  private beaconPulsePhase = 0.0;
+
   private readonly basis4 = new THREE.Matrix4().makeScale(1, -1, -1);
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly targetCamPos = new THREE.Vector3(0, 6.0, 0);
@@ -158,6 +173,46 @@ export class RadarPass {
     );
     trail.frustumCulled = false;
     this.scene.add(trail);
+
+    // 3D holographic beacon marker + expanding ping ring + bearing line in LingBot-Map world space
+    this.beaconDiamondMat = new THREE.MeshBasicMaterial({
+      color: 0xff9d1c,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+    });
+    this.beaconDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), this.beaconDiamondMat);
+    this.beaconDiamond.renderOrder = 6;
+
+    this.beaconRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff9d1c,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.8,
+      depthTest: false,
+    });
+    this.beaconRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.25, 36), this.beaconRingMat);
+    this.beaconRing.rotation.x = -Math.PI / 2;
+    this.beaconRing.renderOrder = 5;
+
+    this.beaconGroup.add(this.beaconDiamond);
+    this.beaconGroup.add(this.beaconRing);
+    this.beaconGroup.visible = false;
+    this.scene.add(this.beaconGroup);
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.beaconLinePositions, 3));
+    this.beaconLineMat = new THREE.LineBasicMaterial({
+      color: 0xff9d1c,
+      transparent: true,
+      opacity: 0.55,
+      depthTest: false,
+    });
+    this.beaconLine = new THREE.Line(lineGeo, this.beaconLineMat);
+    this.beaconLine.frustumCulled = false;
+    this.beaconLine.visible = false;
+    this.beaconLine.renderOrder = 4;
+    this.scene.add(this.beaconLine);
   }
 
   public get texture(): THREE.Texture {
@@ -175,8 +230,44 @@ export class RadarPass {
     this.frustumLines.matrixWorldNeedsUpdate = true;
     this.ringGroup.position.set(0, 0, 0);
     this.ringGroup.scale.setScalar(1.0);
+    this.hasActiveBeacon = false;
+    this.beaconProximity = 0.0;
+    this.beaconInRange = false;
+    this.beaconPulsePhase = 0.0;
+    this.beaconGroup.visible = false;
+    this.beaconLine.visible = false;
     this.camera.position.set(0, 6.0, 0);
     this.camera.lookAt(0, 0, 0);
+  }
+
+  public updateBeacon(
+    xyzOpenCv: [number, number, number] | null | undefined,
+    proximity: number,
+    inRange: boolean,
+    accentHex = 0xff9d1c
+  ): void {
+    if (!xyzOpenCv || xyzOpenCv.length < 3 || !xyzOpenCv.every((v) => Number.isFinite(v))) {
+      this.hasActiveBeacon = false;
+      this.beaconProximity = 0.0;
+      this.beaconInRange = false;
+      this.beaconGroup.visible = false;
+      this.beaconLine.visible = false;
+      return;
+    }
+    // Same basis similarity transform B_3 = diag(1, -1, -1) used for point cloud & pose_map_c2w
+    this.beaconPosGl.set(xyzOpenCv[0], -xyzOpenCv[1], -xyzOpenCv[2]);
+    this.hasActiveBeacon = true;
+    this.beaconProximity = THREE.MathUtils.clamp(proximity, 0, 1);
+    this.beaconInRange = inRange;
+    this.beaconGroup.position.copy(this.beaconPosGl);
+    this.beaconGroup.visible = true;
+    this.beaconLine.visible = true;
+
+    const col = inRange ? 0xfff3b0 : accentHex;
+    this.beaconDiamondMat.color.setHex(col);
+    this.beaconRingMat.color.setHex(accentHex);
+    this.beaconLineMat.color.setHex(accentHex);
+    this.beaconLineMat.opacity = inRange ? 0.85 : 0.42 + 0.35 * this.beaconProximity;
   }
 
   public ingestMapUpdate(msg: MapUpdateMsg): void {
@@ -234,11 +325,32 @@ export class RadarPass {
   }
 
   public renderToTarget(renderer: THREE.WebGLRenderer, dtSec: number): void {
+    const dt = Math.min(Math.max(dtSec, 0), 0.1);
     const camHeight = Math.max(5.5, 6.4 * this.currentDRef);
     this.targetCamPos.set(this.playerPosGl.x, this.playerPosGl.y + camHeight, this.playerPosGl.z);
-    const alpha = 1.0 - Math.exp(-8.0 * Math.min(Math.max(dtSec, 0), 0.1));
+    const alpha = 1.0 - Math.exp(-8.0 * dt);
     this.camera.position.lerp(this.targetCamPos, alpha);
     this.camera.lookAt(this.playerPosGl);
+
+    if (this.hasActiveBeacon) {
+      const rate = this.beaconInRange ? 2.6 : 0.9 + 1.4 * this.beaconProximity;
+      this.beaconPulsePhase = (this.beaconPulsePhase + dt * rate) % 1.0;
+      const viewScale = camHeight / 5.5;
+      this.beaconDiamond.rotation.y += dt * (this.beaconInRange ? 4.2 : 2.1);
+      const bobScale = (this.beaconInRange ? 1.25 : 0.95) * viewScale;
+      this.beaconDiamond.scale.setScalar(bobScale);
+      const ringScale = (0.7 + this.beaconPulsePhase * (this.beaconInRange ? 2.4 : 1.9)) * viewScale;
+      this.beaconRing.scale.setScalar(ringScale);
+      this.beaconRingMat.opacity = (1.0 - this.beaconPulsePhase) * (this.beaconInRange ? 0.95 : 0.72);
+
+      this.beaconLinePositions[0] = this.playerPosGl.x;
+      this.beaconLinePositions[1] = this.playerPosGl.y;
+      this.beaconLinePositions[2] = this.playerPosGl.z;
+      this.beaconLinePositions[3] = this.beaconPosGl.x;
+      this.beaconLinePositions[4] = this.beaconPosGl.y;
+      this.beaconLinePositions[5] = this.beaconPosGl.z;
+      (this.beaconLine.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    }
 
     const prevTarget = renderer.getRenderTarget();
     const prevScissorTest = renderer.getScissorTest();

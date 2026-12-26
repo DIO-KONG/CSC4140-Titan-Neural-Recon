@@ -59,6 +59,7 @@ export class HUDController {
 
   private readonly elCompassTrack: HTMLElement;
   private readonly elCompassDeg: HTMLElement;
+  private readonly elCompassBeacon: HTMLElement;
   private readonly elReticle: HTMLElement;
   private readonly elCasSplitLabels: HTMLElement;
   private readonly elBanner: HTMLElement;
@@ -72,6 +73,7 @@ export class HUDController {
   private readonly elOvershieldFill: HTMLElement;
   private readonly elShieldSegs: HTMLElement[];
   private readonly elBeacons: HTMLElement;
+  private readonly elSignalVal: HTMLElement;
   private readonly elExplored: HTMLElement;
   private readonly elExploredFill: HTMLElement;
   private readonly elPulseDiamond: HTMLElement;
@@ -115,6 +117,10 @@ export class HUDController {
   private latestExploredPct = 0;
   private latestScanCooldownMax = 3.0;
   private settlementShownForStatus: string | null = null;
+  private beaconHasTarget = false;
+  private beaconBearingAnchorRad = 0.0;
+  private beaconYawAnchorRad = 0.0;
+  private latestLocalYawRad = 0.0;
 
   constructor(initialWsUrl: string, actions: HudActions) {
     this.elStatus = document.getElementById('hud-status')!;
@@ -141,6 +147,7 @@ export class HUDController {
 
     this.elCompassTrack = document.getElementById('compass-track')!;
     this.elCompassDeg = document.getElementById('compass-deg')!;
+    this.elCompassBeacon = document.getElementById('compass-beacon')!;
     this.elReticle = document.getElementById('reticle')!;
     this.elCasSplitLabels = document.getElementById('cas-split-labels')!;
     this.elBanner = document.getElementById('hud-banner')!;
@@ -153,6 +160,7 @@ export class HUDController {
     this.elHpText = document.getElementById('hud-hp-text')!;
     this.elOvershieldFill = document.getElementById('hud-overshield-fill')!;
     this.elBeacons = document.getElementById('hud-beacons')!;
+    this.elSignalVal = document.getElementById('hud-signal')!;
     this.elExplored = document.getElementById('hud-explored')!;
     this.elExploredFill = document.getElementById('hud-explored-fill')!;
     this.elPulseDiamond = document.getElementById('hud-pulse-diamond')!;
@@ -262,7 +270,7 @@ export class HUDController {
       card.type = 'button';
       card.className = idx === this.selectedLevelIdx ? 'level-card active' : 'level-card';
       card.innerHTML = `
-        <img src="${lvl.preview}" alt="${lvl.title}" loading="lazy" />
+        <img src="${lvl.preview}" alt="${lvl.title}" loading="eager" decoding="sync" />
         <div class="lc-body">
           <div class="lc-title">${lvl.title}</div>
           <div class="lc-sub">${lvl.subtitle}</div>
@@ -463,10 +471,42 @@ export class HUDController {
     const readyRatio = cd <= 0.01 ? 1.0 : Math.max(0, 1 - cd / Math.max(this.latestScanCooldownMax, 1));
     this.elPulseFill.style.height = `${Math.round(readyRatio * 100)}%`;
     const isCooling = cd > 0.05;
+
+    // Spatial beacon tracking state (60 Hz compass diamond + reticle lock + wing readout)
+    const activeTarget =
+      msg.status === 'playing' &&
+      !msg.free_roam &&
+      Array.isArray(msg.active_beacon_xyz) &&
+      msg.active_beacon_xyz.length >= 3;
+    const prox = activeTarget ? Math.max(0, Math.min(1, Number(msg.beacon_proximity ?? 0))) : 0;
+    const inRange = activeTarget && Boolean(msg.beacon_in_range);
+    this.beaconHasTarget = activeTarget;
+    if (activeTarget && typeof msg.beacon_bearing_rad === 'number' && Number.isFinite(msg.beacon_bearing_rad)) {
+      this.beaconBearingAnchorRad = msg.beacon_bearing_rad;
+      this.beaconYawAnchorRad = this.latestLocalYawRad;
+    }
+    this.elCompassBeacon.classList.toggle('hidden', !activeTarget);
+    this.elCompassBeacon.classList.toggle('in-range', inRange);
+    this.elReticle.classList.toggle('lock-ready', inRange);
+
+    if (!activeTarget) {
+      this.elSignalVal.textContent = msg.status === 'won' || msg.free_roam ? 'CLEAR' : 'SCAN';
+      this.elSignalVal.classList.remove('lock');
+    } else if (inRange) {
+      this.elSignalVal.textContent = 'LOCK';
+      this.elSignalVal.classList.add('lock');
+    } else {
+      this.elSignalVal.textContent = `SIG ${Math.round(prox * 100)}%`;
+      this.elSignalVal.classList.remove('lock');
+    }
+
+    const canLockNow = inRange && !isCooling;
     this.elPulseDiamond.classList.toggle('ready', !isCooling);
     this.elPulseDiamond.classList.toggle('cooling', isCooling);
-    this.elPulseText.textContent = isCooling ? `${cd.toFixed(1)}s` : 'SONAR READY';
+    this.elPulseDiamond.classList.toggle('lock-ready', canLockNow);
+    this.elPulseText.textContent = isCooling ? `${cd.toFixed(1)}s` : canLockNow ? 'LOCK BEACON' : 'SONAR READY';
     this.elPulseText.classList.toggle('cooling', isCooling);
+    this.elPulseText.classList.toggle('lock-ready', canLockNow);
 
     let evText = msg.active_event || 'SECTOR MONITORING ACTIVE';
     if (this.previewSectorTitle && /MISSION ONLINE/i.test(evText)) {
@@ -514,11 +554,26 @@ export class HUDController {
     pulseActive: boolean;
     modelLabel: string;
   }): void {
-    // 60 Hz smooth compass scroll & curved visor pitch parallax
+    // 60 Hz smooth compass scroll, live target diamond bearing, & curved visor pitch parallax
+    this.latestLocalYawRad = params.yawRad;
     const yawDeg = (((params.yawRad * 180) / Math.PI) % 360 + 360) % 360;
     const zeroOffsetPx = 24 * COMPASS_PX_PER_15DEG + COMPASS_PX_PER_15DEG * 0.5;
     const shiftPx = zeroOffsetPx + (yawDeg / 15) * COMPASS_PX_PER_15DEG;
     this.elCompassTrack.style.transform = `translateX(${-shiftPx.toFixed(1)}px)`;
+
+    if (this.beaconHasTarget) {
+      // Combine LingBot-Map relative bearing with smooth 60 Hz local yaw delta since last map_update
+      const dYaw = params.yawRad - this.beaconYawAnchorRad;
+      let relRad = this.beaconBearingAnchorRad - dYaw;
+      relRad = Math.atan2(Math.sin(relRad), Math.cos(relRad));
+      const relDeg = (relRad * 180) / Math.PI;
+      const maxSpanDeg = 55;
+      const clampedDeg = Math.max(-maxSpanDeg, Math.min(maxSpanDeg, relDeg));
+      const pxOffset = (clampedDeg / 15) * COMPASS_PX_PER_15DEG;
+      this.elCompassBeacon.style.transform = `translate(calc(-50% + ${pxOffset.toFixed(1)}px), -50%)`;
+      this.elCompassBeacon.classList.toggle('off-left', relDeg < -maxSpanDeg);
+      this.elCompassBeacon.classList.toggle('off-right', relDeg > maxSpanDeg);
+    }
 
     const pitchOffsetPx = Math.max(-28, Math.min(28, params.pitchRad * 46));
     const arcTx = `translateY(calc(-50% + ${pitchOffsetPx.toFixed(1)}px))`;

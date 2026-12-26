@@ -148,6 +148,14 @@ export interface GameStateMsg {
   stage_idx?: number;
   free_roam?: boolean;
   session_id?: string;
+  active_beacon_xyz?: [number, number, number] | null;
+  active_beacon_label?: string;
+  beacon_distance?: number | null;
+  beacon_bearing_rad?: number | null;
+  beacon_capture_radius?: number;
+  beacon_hint_radius?: number;
+  beacon_proximity?: number;
+  beacon_in_range?: boolean;
   server_ts_ms?: number;
 }
 

@@ -34,6 +34,11 @@
         <div class="compass-caret"></div>
         <div class="compass-viewport">
           <div id="compass-track"></div>
+          <div id="compass-beacon" class="compass-beacon hidden">
+            <span class="cb-arrow cb-left">&#8249;</span>
+            <span class="cb-diamond"></span>
+            <span class="cb-arrow cb-right">&#8250;</span>
+          </div>
         </div>
         <div class="compass-deg-row">
           <span class="deg-wing"></span>
@@ -53,6 +58,7 @@
         <span class="ret-corner ret-bl"></span>
         <span class="ret-corner ret-br"></span>
         <span class="ret-dot"></span>
+        <span id="ret-lock-tag" class="ret-lock-tag">LOCK [SPACE]</span>
       </div>
 
       <!-- CAS Split-Screen comparison badges (shown only when CAS=SPLIT) -->
@@ -116,7 +122,7 @@
 
       <div id="tactical-right" class="tactical-wing tactical-right" aria-label="Sector beacons and exploration">
         <div class="beacon-cluster">
-          <span class="beacon-label">BEACONS</span>
+          <span class="beacon-label">BEACONS · <b id="hud-signal" class="signal-val">TRACK</b></span>
           <div id="hud-beacons" class="beacon-pips"></div>
         </div>
         <div class="map-cluster">
@@ -214,6 +220,21 @@
           <div class="modal-kicker">FRONTIER MILITIA SRS // LINGBOT-WORLD 2.0 + LINGBOT-MAP 2.0</div>
           <h1>TITANFALL DEPLOYMENT // SECTOR &amp; CHASSIS</h1>
           <p class="modal-sub">Select a calibrated 16:9 sector (hFOV=90° · 6 in-game Titanfall 2 captures + 2 Blender OpenEXR metric-depth refs) and Titan cockpit.</p>
+
+          <div class="briefing-grid" aria-label="Protocol 2 mission briefing">
+            <div class="brief-item">
+              <span class="brief-step">01 // TRACK</span>
+              <span>Follow the beacon diamond on the top compass &amp; center 3D holo-radar</span>
+            </div>
+            <div class="brief-item">
+              <span class="brief-step">02 // LOCK [SPACE]</span>
+              <span>Close into lock range (visor edge + reticle) &amp; emit sonar to evolve the sector</span>
+            </div>
+            <div class="brief-item">
+              <span class="brief-step">03 // PILOT</span>
+              <span><code>WASD</code> / <code>Q·E</code> + Mouse · dodge red hull impacts · <code>[R]</code> hot reset</span>
+            </div>
+          </div>
 
           <div class="section-label">SELECT TITAN CHASSIS</div>
           <div id="modal-chassis-grid" class="chassis-grid">

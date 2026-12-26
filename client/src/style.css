@@ -250,6 +250,51 @@ html, body, #app {
   font-size: 12px;
 }
 
+.compass-beacon {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  z-index: 3;
+  will-change: transform;
+}
+
+.compass-beacon.hidden {
+  display: none;
+}
+
+.cb-diamond {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: var(--faction-accent);
+  border: 1.5px solid var(--visor-white);
+  box-shadow: 0 0 8px var(--faction-accent-soft);
+}
+
+.compass-beacon.in-range .cb-diamond {
+  background: #fff3b0;
+  box-shadow: 0 0 12px var(--faction-accent), 0 0 4px #ffffff;
+  transform: rotate(45deg) scale(1.22);
+}
+
+.cb-arrow {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--faction-accent);
+  opacity: 0;
+}
+
+.compass-beacon.off-left .cb-left,
+.compass-beacon.off-right .cb-right {
+  opacity: 1;
+}
+
 .compass-deg-row {
   margin-top: 2px;
   display: flex;
@@ -373,6 +418,37 @@ html, body, #app {
 #reticle.danger .ret-corner {
   border-color: var(--alert-red);
   transform: scale(1.22);
+}
+
+.ret-lock-tag {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+  color: #061018;
+  background: var(--faction-accent);
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+#reticle.lock-ready:not(.danger) .ret-corner {
+  border-color: var(--faction-accent);
+  transform: scale(1.16);
+}
+
+#reticle.lock-ready:not(.danger) .ret-dot {
+  background: var(--faction-accent);
+  box-shadow: 0 0 10px var(--faction-accent);
+}
+
+#reticle.lock-ready:not(.danger) .ret-lock-tag {
+  opacity: 1;
 }
 
 /* ==================== CAS SPLIT-SCREEN LABELS ==================== */
@@ -652,6 +728,25 @@ html, body, #app {
 
 .ability-diamond.cooling .diamond-bg {
   border-color: rgba(255, 157, 28, 0.65);
+}
+
+.ability-diamond.lock-ready .diamond-bg {
+  border-color: var(--faction-accent);
+  box-shadow: 0 0 16px var(--faction-accent-soft), inset 0 0 12px var(--faction-accent-soft);
+}
+
+.pulse-ready.lock-ready {
+  color: var(--faction-accent);
+}
+
+.signal-val {
+  color: var(--faction-accent);
+  font-weight: 700;
+}
+
+.signal-val.lock {
+  color: #fff3b0;
+  text-shadow: 0 0 8px var(--faction-accent);
 }
 
 .pulse-bar-fill {
@@ -1113,13 +1208,13 @@ html, body, #app {
   border: 1px solid rgba(124, 232, 255, 0.4);
   border-top: 3px solid var(--faction-accent);
   clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 18px 100%, 0 calc(100% - 18px));
-  padding: 20px 24px;
+  padding: 14px 20px;
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
 }
 
 .mission-card {
-  width: min(940px, 95vw);
-  max-height: 92vh;
+  width: min(960px, 96vw);
+  max-height: 94vh;
   overflow-y: auto;
 }
 
@@ -1137,24 +1232,65 @@ html, body, #app {
 }
 
 .modal-card h1, .modal-card h2 {
-  margin: 0 0 6px 0;
-  font-size: 21px;
+  margin: 0 0 3px 0;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: 0.1em;
   color: var(--visor-white);
 }
 
 .modal-sub {
-  margin: 0 0 12px 0;
-  font-size: 11.5px;
+  margin: 0 0 7px 0;
+  font-size: 11px;
   color: var(--text-dim);
 }
 
+.briefing-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 7px;
+}
+
+.brief-item {
+  padding: 5px 8px;
+  background: rgba(10, 22, 36, 0.86);
+  border: 1px solid rgba(124, 232, 255, 0.22);
+  border-left: 2.5px solid var(--faction-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 9.8px;
+  line-height: 1.24;
+  color: rgba(226, 240, 250, 0.88);
+}
+
+.brief-step {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--faction-accent);
+}
+
+.brief-item code {
+  padding: 0 3px;
+  background: rgba(124, 232, 255, 0.14);
+  color: var(--visor-ice);
+  font-family: inherit;
+  font-weight: 700;
+}
+
+@media (max-width: 780px) {
+  .briefing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .section-label {
-  font-size: 10.5px;
+  font-size: 10px;
   letter-spacing: 0.14em;
   color: var(--visor-ice);
-  margin: 10px 0 6px 0;
+  margin: 6px 0 4px 0;
   font-weight: 700;
   border-left: 3px solid var(--faction-accent);
   padding-left: 7px;
@@ -1163,13 +1299,13 @@ html, body, #app {
 .chassis-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .chassis-opt {
   text-align: left;
-  padding: 10px 12px;
+  padding: 6px 10px;
   font-family: inherit;
   background: rgba(12, 22, 36, 0.85);
   border: 1px solid rgba(154, 179, 200, 0.25);
@@ -1178,7 +1314,7 @@ html, body, #app {
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .chassis-opt strong {
@@ -1202,7 +1338,7 @@ html, body, #app {
 .level-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 7px;
 }
 
 @media (max-width: 780px) {
@@ -1231,27 +1367,27 @@ html, body, #app {
 
 .level-card img {
   width: 100%;
-  aspect-ratio: 16 / 9;
+  height: 76px;
   object-fit: cover;
   display: block;
 }
 
 .level-card .lc-body {
-  padding: 6px 8px;
+  padding: 4px 7px;
 }
 
 .level-card .lc-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--visor-white);
-  margin-bottom: 2px;
+  margin-bottom: 1px;
 }
 
 .level-card .lc-sub {
-  font-size: 9.5px;
+  font-size: 9px;
   color: var(--text-dim);
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .level-card.active {
@@ -1260,8 +1396,8 @@ html, body, #app {
 }
 
 .modal-footer {
-  margin-top: 16px;
-  padding-top: 12px;
+  margin-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid rgba(124, 232, 255, 0.2);
   display: flex;
   align-items: center;

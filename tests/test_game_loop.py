@@ -246,7 +246,7 @@ def _pose_at(x: float, y: float, z: float) -> list[list[float]]:
 
 
 def test_game_loop_blocks_standing_still_cheese_even_if_explored_saturated() -> None:
-    """Regression test: player cannot stand still and spam Space 3x to win in 9s."""
+    """Regression test (exploration fallback): player cannot stand still and spam Space 3x to win in 9s."""
     clk = FakeClock(200.0)
     cfg = GameLoopConfig(
         artifacts_total=3,
@@ -255,6 +255,7 @@ def test_game_loop_blocks_standing_still_cheese_even_if_explored_saturated() -> 
         min_travel_per_beacon=0.20,
         min_explore_gain_per_beacon=0.08,
         pose_step_deadband=0.015,
+        enable_spatial_beacons=False,
     )
     gl = GameLoopManager(cfg, clock=clk)
 
@@ -289,4 +290,101 @@ def test_game_loop_blocks_standing_still_cheese_even_if_explored_saturated() -> 
         gl.on_map_update(explored_ratio=1.0, collision_risk=0.0, pose_map_c2w=_pose_at(0.0, 0.0, 0.01 * step))
     out2_ok = gl.on_ability("radar_pulse")
     assert out2_ok.captured and out2_ok.state["artifacts_found"] == 2
+
+
+def test_progressive_3d_beacon_spawner_avoidance_capture_and_victory_prompt() -> None:
+    """Verify progressive forward-arc 3D beacon spawning, point-cloud obstacle clearance, and full win loop."""
+    clk = FakeClock(300.0)
+    cfg = GameLoopConfig(
+        session_id="tf2_01_crashsite_outpost",
+        artifacts_total=3,
+        scan_cooldown_s=2.0,
+        beacon_spawn_min_dist=0.22,
+        beacon_spawn_max_dist=0.36,
+        beacon_capture_radius=0.14,
+        beacon_hint_radius=0.50,
+        beacon_obstacle_clearance=0.10,
+        stage_prompts=("Stage prompt 1", "Stage prompt 2"),
+        victory_prompt="Victory orbital extraction beam!",
+    )
+    gl = GameLoopManager(cfg, clock=clk)
+
+    # Dense obstacle wall on the right-front sector (x in [0.02..0.25], z in [0.15..0.35]) -> spawner must avoid it
+    wall_pts = [[x, 0.0, z] for x in (0.04, 0.08, 0.12, 0.16, 0.20) for z in (0.18, 0.24, 0.30)]
+    st0, changed = gl.on_map_update(
+        explored_ratio=0.06,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        points_xyz=wall_pts,
+        spatial_scale=1.0,
+    )
+    assert changed
+    b1 = st0["active_beacon_xyz"]
+    assert b1 is not None and len(b1) == 3
+    assert b1[2] > 0.10  # Forward arc (+Z)
+    # Must steer clear of every wall point by >= clearance
+    assert all(((b1[0] - wx) ** 2 + (b1[2] - wz) ** 2) ** 0.5 >= 0.095 for wx, _, wz in wall_pts)
+    assert st0["beacon_in_range"] is False
+    assert 0.0 < st0["beacon_proximity"] < 1.0
+
+    # Standing at origin -> cannot capture Beacon #1
+    miss = gl.on_ability("radar_pulse")
+    assert not miss.captured and miss.state["artifacts_found"] == 0
+
+    # Navigate sequentially to Beacon #1, #2, #3 -> triggers stage_prompts[0], [1], and victory_prompt!
+    expected_prompts = ["Stage prompt 1", "Stage prompt 2", "Victory orbital extraction beam!"]
+    cur_beacon = b1
+    for idx, exp_prompt in enumerate(expected_prompts):
+        clk.advance(2.5)
+        st_near, _ = gl.on_map_update(
+            explored_ratio=0.10 * (idx + 1),
+            collision_risk=0.0,
+            pose_map_c2w=_pose_at(cur_beacon[0], cur_beacon[1], cur_beacon[2] - 0.05),
+            points_xyz=[],
+            spatial_scale=1.0,
+        )
+        assert st_near["beacon_in_range"] is True
+        assert st_near["beacon_proximity"] == 1.0
+        # Beacon is dead ahead (+Z), so bearing must be ~0 rad
+        assert abs(st_near["beacon_bearing_rad"]) < 0.05
+
+        out = gl.on_ability("radar_pulse")
+        assert out.captured is True
+        assert out.triggered_prompt == exp_prompt
+        assert out.state["artifacts_found"] == idx + 1
+        if idx < 2:
+            # Next beacon must spawn immediately ahead of the new pose
+            nxt = out.state["active_beacon_xyz"]
+            assert nxt is not None and nxt != cur_beacon
+            assert out.state["beacon_in_range"] is False
+            cur_beacon = nxt
+        else:
+            assert out.state["status"] == "won"
+            assert out.state["active_beacon_xyz"] is None
+
+
+def test_beacon_spatial_scale_adapts_mock_vs_g4_and_bearing_sign() -> None:
+    """Verify spatial_scale=8.0 scales radii cleanly for Mock Server and bearing sign matches OpenCV (+right/-left)."""
+    clk = FakeClock(10.0)
+    gl = GameLoopManager(GameLoopConfig(), clock=clk)
+    st, _ = gl.on_map_update(
+        explored_ratio=0.08,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        spatial_scale=8.0,
+    )
+    assert st["beacon_capture_radius"] == pytest.approx(0.14 * 8.0, abs=1e-3)
+    assert st["beacon_hint_radius"] == pytest.approx(0.50 * 8.0, abs=1e-3)
+    dist = st["beacon_distance"]
+    assert dist is not None and 1.4 <= dist <= 3.2
+
+    # Explicitly test OpenCV bearing sign: camera facing +Z, beacon at (+1, 0, +1) -> +pi/4 (right), (-1, 0, +1) -> -pi/4 (left)
+    gl._active_beacon_xyz = (1.0, 0.0, 1.0)
+    snap_r = gl.snapshot()
+    assert snap_r["beacon_bearing_rad"] == pytest.approx(0.7854, abs=1e-2)
+
+    gl._active_beacon_xyz = (-1.0, 0.0, 1.0)
+    snap_l = gl.snapshot()
+    assert snap_l["beacon_bearing_rad"] == pytest.approx(-0.7854, abs=1e-2)
+
 

@@ -219,11 +219,18 @@ class RealtimeStreamingServer:
         )
         loop.call_soon_threadsafe(self._enqueue_drop_oldest, mq, payload, wake, False)
         if self.game_loop is not None:
+            spatial_scale = 1.0
+            if self.recon is not None:
+                vmap = self.recon._vmap
+                if vmap.metric_calibrated and vmap.output_scale is not None and vmap.d_ref is not None:
+                    spatial_scale = max(0.5, float(vmap.output_scale * vmap.d_ref))
             gstate, _ = self.game_loop.on_map_update(
                 explored_ratio=pkt.explored_ratio,
                 collision_risk=pkt.collision_risk,
                 nearest_obstacle_dist=pkt.nearest_obstacle_dist,
                 pose_map_c2w=pkt.pose_map_c2w,
+                points_xyz=pkt.points_xyz,
+                spatial_scale=spatial_scale,
             )
             self._enqueue_game_state(gstate)
 

@@ -212,6 +212,7 @@ export class CockpitForegroundPass {
         uHasRadar: { value: 0.0 },
         uCollisionRisk: { value: 0.0 },
         uScanPulse: { value: 0.0 },
+        uFlipRadarY: { value: 1.0 },
         uTime: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -226,11 +227,15 @@ export class CockpitForegroundPass {
         uniform float uHasRadar;
         uniform float uCollisionRisk;
         uniform float uScanPulse;
+        uniform float uFlipRadarY;
         uniform float uTime;
         varying vec2 vUv;
 
         void main() {
-          vec2 centered = vUv - vec2(0.5);
+          // glTF 2.0 meshes have UV v=0 at top whereas WebGLRenderTarget has v=1 at top;
+          // flipping V aligns forward (-Z Three.js / +Z OpenCV) strictly UP toward the windshield.
+          vec2 radarUv = vec2(vUv.x, mix(vUv.y, 1.0 - vUv.y, uFlipRadarY));
+          vec2 centered = radarUv - vec2(0.5);
           float r = length(centered) * 2.0;
 
           // Frameless circular Titanfall hologram: discard all pixels outside the circular bezel
@@ -247,7 +252,7 @@ export class CockpitForegroundPass {
           float pointBoost = 0.0;
 
           if (uHasRadar > 0.5) {
-            vec3 tex = texture2D(uRadarTex, vUv).rgb;
+            vec3 tex = texture2D(uRadarTex, radarUv).rgb;
             pointBoost = clamp(max(tex.r, max(tex.g, tex.b)) * 1.35, 0.0, 1.0);
             col = mix(base, tex, 0.86 + 0.14 * wedge);
           }
@@ -476,6 +481,8 @@ export class CockpitForegroundPass {
     motion: { forward: number; strafe: number; dyaw: number; dpitch: number };
     collisionRisk: number;
     scanPulse: number;
+    beaconProximity?: number;
+    beaconInRange?: boolean;
     lights: BackgroundLightSampler;
   }): void {
     const dt = Math.min(Math.max(params.dtSec, 0), 0.1);
@@ -565,10 +572,21 @@ export class CockpitForegroundPass {
     } else {
       this.tmpAlertColor.copy(this.warnLedColor).lerp(this.dangerLedColor, (risk - 0.5) * 2.0);
     }
+    const bProx = THREE.MathUtils.clamp(params.beaconProximity ?? 0.0, 0.0, 1.0);
+    const bInRange = Boolean(params.beaconInRange);
+    let ledPulse = pulse;
+    if (risk < 0.35 && bProx > 0.05) {
+      const targetAccent = this.activeVariant === 'imc_heavy' ? this.safeLedColor : this.warnLedColor;
+      this.tmpAlertColor.lerp(targetAccent, bInRange ? 0.92 : bProx * 0.72);
+      const bWave = bInRange
+        ? 0.9 + 0.35 * Math.sin(params.timeSec * 8.0)
+        : 0.75 + 0.25 * Math.sin(params.timeSec * (2.5 + 8.0 * bProx));
+      ledPulse = Math.max(pulse, bWave);
+    }
     if (this.activeRig) {
       for (const m of this.activeRig.statusMaterials) {
         m.emissive.copy(this.tmpAlertColor);
-        m.emissiveIntensity = (0.85 + risk * 1.35) * pulse;
+        m.emissiveIntensity = (0.85 + risk * 1.35 + (bInRange ? 0.45 : bProx * 0.25)) * ledPulse;
       }
     }
 
@@ -587,6 +605,7 @@ export class CockpitForegroundPass {
     this.statusMat.uniforms.uTime.value = params.timeSec;
     this.radarScreenMat.uniforms.uCollisionRisk.value = risk;
     this.radarScreenMat.uniforms.uScanPulse.value = params.scanPulse;
+    this.radarScreenMat.uniforms.uFlipRadarY.value = this.activeRig ? 1.0 : 0.0;
     this.radarScreenMat.uniforms.uTime.value = params.timeSec;
   }
 }
