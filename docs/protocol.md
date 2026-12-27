@@ -214,7 +214,7 @@
 }
 ```
 
-- 可选字段 treasure_distance 为玩家到最近未收集宝物的欧氏距离，单位与 pose_map_c2w 一致，未知时为 null。treasure_capture_radius 和 treasure_hint_radius 使用相同单位。服务端以捕捉半径判定声纳收集。默认宝物偏移相对首个有效地图位姿，可通过关卡 YAML 的 gameplay.treasure_offsets、treasure_capture_radius、treasure_hint_radius 设置。生成画面中的宝物外观需与这些虚拟位置另行对齐。
+- 可选字段 treasure_distance 为玩家到最近未收集宝物的欧氏距离，单位与 pose_map_c2w 一致，未知时为 null。treasure_capture_radius 和 treasure_hint_radius 使用相同单位。服务端以捕捉半径判定声纳收集。默认使用探索进度或 VLM 判定，未配置坐标时距离为 null。显式配置的宝物偏移相对首个有效地图位姿，可通过关卡 YAML 的 gameplay.treasure_offsets、treasure_capture_radius、treasure_hint_radius 设置。生成画面中的宝物外观需与这些虚拟位置另行对齐。
 - 具体玩法字段与胜负判定规则由团队（尤其 Member C 与 Member B）协商细化，可按需通过向后兼容的可选字段扩展。
 
 ---
@@ -222,3 +222,7 @@
 ## 3. 版本变更约定
 - 任何新增字段须采用**向后兼容的可选字段**；
 - 协议变更必须同步更新 `scripts/mock_server.py` 并运行 `./.venv/bin/pytest` 校验。
+
+### 宝物坐标调试
+
+默认提示半径为 3.3，捕捉半径为 0.8，单位与地图位姿一致。仅在已确认坐标可达的关卡中配置空间判定。离线调试可在关卡的 gameplay 下设置 treasure_offsets，例如 [0.5, 0, 2.8]、[-1.2, 0, 5.2]、[1, 0, 7]。这些偏移未经云端场景验证，直接用于云端可能无法到达。未配置时保留原有探索或 VLM 收集判定，绿光需要有效距离数据才会显示。

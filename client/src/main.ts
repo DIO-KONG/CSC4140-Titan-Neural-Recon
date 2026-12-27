@@ -82,27 +82,23 @@ let scanPulseStartedMs = -1e9;
 const SCAN_PULSE_DURATION_MS = 900;
 let pulseKeyFlashUntilMs = 0;
 let previewHasStaticFrame = false;
-const treasureGlow = document.getElementById("treasure-proximity")!;
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let treasureDistance: number | null = null;
 let treasureCaptureRadius = 0.8;
-let treasureHintRadius = 3.0;
+let treasureHintRadius = 3.3;
 let treasurePhase = 0;
-function updateTreasureGlow(dt: number): void {
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function updateTreasureGlow(dt: number): number {
   const d = treasureDistance;
   if (d === null || !Number.isFinite(d) || d > treasureHintRadius || treasureHintRadius <= 0) {
-    treasureGlow.style.opacity = "0";
     treasurePhase = 0;
-    return;
+    return 0;
   }
-  if (d <= treasureCaptureRadius || reduceMotion.matches) {
-    treasureGlow.style.opacity = "0.9";
-    return;
-  }
+  if (d <= treasureCaptureRadius || reduceMotion.matches) return 0.9;
   const closeness = THREE.MathUtils.clamp((treasureHintRadius - d) / Math.max(0.001, treasureHintRadius - treasureCaptureRadius), 0, 1);
   const hz = 0.6 + 2.4 * closeness;
   treasurePhase = (treasurePhase + dt * hz * Math.PI * 2) % (Math.PI * 2);
-  treasureGlow.style.opacity = String((0.25 + 0.65 * closeness) * (0.3 + 0.7 * (0.5 + 0.5 * Math.sin(treasurePhase))));
+  return (0.25 + 0.65 * closeness) * (0.3 + 0.7 * (0.5 + 0.5 * Math.sin(treasurePhase)));
 }
 
 function syncAllToggles(): void {
@@ -126,15 +122,21 @@ function triggerScanPulse(): void {
 }
 
 function triggerReset(): void {
+  const now = performance.now();
   treasureDistance = null;
-  // Return to the briefing before starting a new mission.
-  cameraCtrl.clearInputs();
-  wsClient.disconnect();
+  latestCollisionRisk = 0.0;
   framePacer.clear();
   radarPass.clear();
-  latestCollisionRisk = 0.0;
+  hud.clearError();
   hud.hideSettlement();
-  hud.setMissionModalOpen(true);
+  hud.triggerNeuralBoot(foregroundPass.activeVariant);
+  cameraCtrl.resetAll(now);
+  const eventId = wsClient.nextEventId();
+  wsClient.sendMsgpack({
+    type: "reset",
+    event_id: eventId,
+    reason: "user_reset",
+  });
 }
 
 async function deploySelectedLevel(level: LevelSummary, chassis: CockpitVariant): Promise<void> {
@@ -246,7 +248,7 @@ const wsClient = new RealtimeWsClient(defaultWsUrl, {
   onGameState: (msg) => {
     treasureDistance = msg.status === "playing" && !msg.free_roam && typeof msg.treasure_distance === "number" ? msg.treasure_distance : null;
     treasureCaptureRadius = msg.treasure_capture_radius ?? 0.8;
-    treasureHintRadius = msg.treasure_hint_radius ?? 3.0;
+    treasureHintRadius = msg.treasure_hint_radius ?? 3.3;
     hud.updateGameState(msg);
   },
 });
@@ -435,12 +437,13 @@ window.addEventListener('resize', () => {
   foregroundPass.setViewportSize(w, h);
 });
 
+wsClient.connect(defaultWsUrl);
 hud.setMissionModalOpen(true);
 
 function animate(nowMs: number): void {
   requestAnimationFrame(animate);
   const dtSec = Math.max(0, Math.min((nowMs - lastTickMs) / 1000, 0.1));
-  updateTreasureGlow(dtSec);
+  const glowStrength = updateTreasureGlow(dtSec);
   lastTickMs = nowMs;
 
   renderFrameCount += 1;
@@ -479,6 +482,7 @@ function animate(nowMs: number): void {
     hasFrame: previewHasStaticFrame || framePacer.hasDisplayedFrame,
     collisionRisk: latestCollisionRisk,
     scanPulse,
+    treasureGlow: glowStrength,
     timeSec: nowMs / 1000,
   });
 

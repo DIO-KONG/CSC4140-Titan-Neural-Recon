@@ -37,9 +37,11 @@ class GameLoopConfig:
     exploration_thresholds: tuple[float, ...] = (0.18, 0.36, 0.55)
     min_travel_per_beacon: float = 0.45
     treasure_capture_radius: float = 0.8
-    treasure_hint_radius: float = 3.0
-    # Offsets in the initial map camera frame, in map units.
-    treasure_offsets: tuple[tuple[float, float, float], ...] = ((1.1, 0.0, 4.3), (-2.0, 0.0, 6.3), (5.0, 0.0, -7.0))
+    treasure_hint_radius: float = 3.3
+    # Optional offsets in the initial map camera frame, in map units.
+    # Keep empty for the default exploration/VLM capture flow.
+    # Small offline example: ((0.5, 0.0, 2.8), (-1.2, 0.0, 5.2), (1.0, 0.0, 7.0))
+    treasure_offsets: tuple[tuple[float, float, float], ...] = ()
     stage_prompts: tuple[str, ...] = (
         "Golden dust storm rises across the valley as ancient monolith runes glow intensely.",
         "Twilight deepens and radiant cyan energy beams arc across the horizon.",
@@ -80,7 +82,7 @@ class GameLoopConfig:
             exploration_thresholds=tuple(float(x) for x in thresholds),
             min_travel_per_beacon=float(gp.get("min_travel_per_beacon", 0.45)),
             treasure_capture_radius=capture_radius,
-            treasure_hint_radius=max(capture_radius, float(gp.get("treasure_hint_radius", 3.0))),
+            treasure_hint_radius=max(capture_radius, float(gp.get("treasure_hint_radius", 3.3))),
             treasure_offsets=offsets,
             stage_prompts=tuple(str(x) for x in stage_prompts),
             beacon_labels=tuple(str(x) for x in beacon_labels),

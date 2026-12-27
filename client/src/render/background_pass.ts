@@ -75,6 +75,7 @@ export class BackgroundPass {
         uCasStrength: { value: this.casStrength },
         uCasSplit: { value: 0.0 },
         uScanPulse: { value: 0.0 },
+        uTreasureGlow: { value: 0.0 },
         uHasFrame: { value: 0.0 },
         uCollisionRisk: { value: 0.0 },
         uTime: { value: 0.0 },
@@ -95,6 +96,7 @@ export class BackgroundPass {
         uniform float uCasStrength;
         uniform float uCasSplit;
         uniform float uScanPulse;
+        uniform float uTreasureGlow;
         uniform float uHasFrame;
         uniform float uCollisionRisk;
         uniform float uTime;
@@ -180,6 +182,11 @@ export class BackgroundPass {
           vec3 alertTint = vec3(0.80, 0.06, 0.04) * pulse;
           col = mix(col, alertTint, vig * clamp(uCollisionRisk, 0.0, 1.0) * 0.58);
 
+          // Apply proximity feedback to the background before the cockpit pass.
+          vec2 border = min(vUv, 1.0 - vUv);
+          float edgeDist = min(border.x * uViewAspect, border.y);
+          float edgeGlow = 1.0 - smoothstep(0.0, 0.10, edgeDist);
+          col = mix(col, vec3(0.08, 0.95, 0.32), edgeGlow * clamp(uTreasureGlow, 0.0, 1.0) * 0.55);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -217,12 +224,14 @@ export class BackgroundPass {
     hasFrame: boolean;
     collisionRisk: number;
     scanPulse: number;
+    treasureGlow: number;
     timeSec: number;
   }): void {
     this.material.uniforms.uDeltaR.value.copy(params.deltaR);
     this.material.uniforms.uHasFrame.value = params.hasFrame ? 1.0 : 0.0;
     this.material.uniforms.uCollisionRisk.value = params.collisionRisk;
     this.material.uniforms.uScanPulse.value = params.scanPulse;
+    this.material.uniforms.uTreasureGlow.value = params.treasureGlow;
     this.material.uniforms.uCasStrength.value = this.casMode === 'off' ? 0.0 : this.casStrength;
     this.material.uniforms.uCasSplit.value = this.casMode === 'split' ? 1.0 : 0.0;
     this.material.uniforms.uTime.value = params.timeSec;
