@@ -21,11 +21,14 @@ export interface PacedFrameItem {
  * 2. Strict decode ordering: `createImageBitmap(blob)` is serialized through an internal
  *    promise chain and tagged with a monotonically increasing `epoch` token so resets/disconnects
  *    cannot leak stale decoded bitmaps or reorder frames.
- * 3. Bounded latency: Buffer depth is capped at `maxSize` (default 6 frames <= 375 ms @ 16 Hz).
- *    Overflow evicts and closes the oldest unconsumed bitmap.
- * 4. Adaptive pacing: Nominal step is `1000 / targetFps` ms (62.5 ms @ 16 Hz). When queue depth
- *    builds up (`>= 4` frames), pacing speeds up slightly (0.82x) to keep latency low without
- *    dumping an entire chunk in one frame.
+ * 3. Chunk-burst absorption without multi-chunk lag: `LingBot-World` (`chunk_size = 4`) emits
+ *    16 frames in a ~80 ms burst every ~800 ms. Buffer capacity defaults to `18` frames (1 full
+ *    chunk + 2-frame jitter cushion) so frames 1..16 play out smoothly across the 800 ms DiT
+ *    denoising window instead of starving/freezing after 2 frames, while overflow still evicts
+ *    oldest bitmaps so latency never accumulates across chunks.
+ * 4. Chunk-aware adaptive pacing: When real `chunkGenMs` telemetry is available, ideal frame
+ *    interval tracks `chunkGenMs / 16` (e.g. ~50 ms @ 800 ms/chunk = 20 Hz), trims gently
+ *    (0.80x) when queue >= 15, and cushions the final 2 frames (1.12x) to bridge burst jitter.
  * 5. Safe GPU lifetime: `displayedBitmap.close()` is invoked ONLY after the replacement bitmap
  *    is bound to `streamTexture`, preventing `texSubImage2D: source data detached` errors.
  */
@@ -47,7 +50,7 @@ export class AsyncFramePacer {
   private measuredNeuralFps = 0;
   private latestChunkGenMs = 0;
 
-  constructor(targetFps = 16, maxSize = 6) {
+  constructor(targetFps = 16, maxSize = 18) {
     this.targetFps = Math.max(1, targetFps);
     this.maxSize = Math.max(2, maxSize);
   }
@@ -151,7 +154,23 @@ export class AsyncFramePacer {
     }
 
     const baseIntervalMs = 1000 / this.targetFps;
-    const intervalMs = this.queue.length >= 2 ? baseIntervalMs * 0.78 : baseIntervalMs;
+    let intervalMs = baseIntervalMs;
+    if (this.latestChunkGenMs >= 200) {
+      // Chunked neural stream (16 frames/chunk): pace evenly across the actual chunk compute window
+      const idealMs = Math.max(
+        baseIntervalMs * 0.72,
+        Math.min(baseIntervalMs * 1.15, this.latestChunkGenMs / 16)
+      );
+      if (this.queue.length >= 15) {
+        intervalMs = idealMs * 0.8;
+      } else if (this.queue.length <= 2) {
+        intervalMs = idealMs * 1.12;
+      } else {
+        intervalMs = idealMs;
+      }
+    } else if (this.queue.length >= 4) {
+      intervalMs = baseIntervalMs * 0.82;
+    }
 
     if (this.queue.length > 0 && (this.displayedBitmap === null || nowMs - this.lastDrawMs >= intervalMs)) {
       const next = this.queue.shift()!;

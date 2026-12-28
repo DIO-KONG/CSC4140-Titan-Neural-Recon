@@ -654,7 +654,7 @@ export class HUDController {
           : `${params.maxFrameGapMs.toFixed(0)} ms`;
       this.elFrameGap.textContent = `${gapStr} · max ${maxStr}`;
       this.elFrameGap.style.color =
-        params.frameGapMs >= 1500 ? '#f87171' : params.frameGapMs >= 450 ? '#fbbf24' : '';
+        params.frameGapMs >= 2200 ? '#f87171' : params.frameGapMs >= 1200 ? '#fbbf24' : '';
     } else {
       this.elFrameGap.textContent = '--';
       this.elFrameGap.style.color = '';

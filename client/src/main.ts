@@ -40,7 +40,7 @@ const backgroundPass = new BackgroundPass(window.innerWidth, window.innerHeight)
 const foregroundPass = new CockpitForegroundPass(window.innerWidth, window.innerHeight, renderer);
 const radarPass = new RadarPass();
 const lightSampler = new BackgroundLightSampler();
-const framePacer = new AsyncFramePacer(16, 2);
+const framePacer = new AsyncFramePacer(16, 18);
 const cameraCtrl = new CameraSE3Controller();
 
 // Bind offscreen 3D point-cloud radar texture directly to cockpit center-console display shader
