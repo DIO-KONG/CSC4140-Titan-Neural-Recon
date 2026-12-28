@@ -2,6 +2,7 @@
 
 A playable, closed-loop real-time interactive generative game powered by **`robbyant/lingbot-world-v2-1.3b-causal-fast`** and **`LingBot-Map 2.0`**, combining an **18–20 FPS cloud neural world engine** (`832×464`, Hybrid Pathway A+B) and **bounded-FOV streaming 3D reconstruction** with a **60+ FPS local WebGL2 + Three.js hybrid CG frontend** decoupled via [`docs/protocol.md`](docs/protocol.md) (v0.2).
 
+- **Source Repository**: `https://github.com/DIO-KONG/CSC4140-Titan-Neural-Recon` (`git clone https://github.com/DIO-KONG/CSC4140-Titan-Neural-Recon.git`)
 - **Technical Report (6-page SIGGRAPH PDF)**: [`docs/report/main.pdf`](docs/report/main.pdf) ([LaTeX source](docs/report/main.tex))
 - **Team Contribution Statement**: [`CONTRIBUTION.md`](CONTRIBUTION.md)
 - **Mandatory AI Disclosure Log**: [`AI_Usage_Log.md`](AI_Usage_Log.md)
@@ -30,6 +31,9 @@ A playable, closed-loop real-time interactive generative game powered by **`robb
 
 ### 1. Local Environment Setup (Python + Node.js)
 ```bash
+git clone https://github.com/DIO-KONG/CSC4140-Titan-Neural-Recon.git
+cd CSC4140-Titan-Neural-Recon
+
 # Python 3.12 workspace venv (used by offline mock server, validator, and pytest)
 python3.12 -m venv .venv
 ./.venv/bin/pip install -r requirements-local.txt

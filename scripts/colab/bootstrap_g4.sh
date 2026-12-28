@@ -17,7 +17,7 @@ MAP2_DIR="${MAP2_DIR:-/content/lingbot-map-v2}"
 MAP2_NVME_WEIGHTS="${MAP2_WEIGHTS:-/content/lingbot-map-v2-weights}"
 MAP2_DRIVE_WEIGHTS="$DRIVE_BASE/weights/lingbot-map-v2-base-streaming"
 PROJECT_DIR="${CSC4140_PROJECT_DIR:-/content/csc4140-project}"
-PROJECT_REPO_URL="${CSC4140_REPO_URL:-https://github.com/DIO-KONG/Project.git}"
+PROJECT_REPO_URL="${CSC4140_REPO_URL:-https://github.com/DIO-KONG/CSC4140-Titan-Neural-Recon.git}"
 PROJECT_BRANCH="${CSC4140_BRANCH:-main}"
 CLOUDFLARED_BIN="/content/bin/cloudflared"
 
