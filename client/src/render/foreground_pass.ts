@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { CockpitVariant, LightingMode } from '../protocol.ts';
 import type { BackgroundLightSampler } from './light_sampler.ts';
+import { RADAR_APEX_V, RADAR_ASPECT, RADAR_FAN_RADIUS_V } from './radar_pass.ts';
 
 /**
  * Camera-Space 3D Titanfall 2 Mech Cockpit Foreground Pass (`vFOV = 58.7 deg`).
@@ -202,7 +203,8 @@ export class CockpitForegroundPass {
       `,
     });
 
-    // Frameless translucent holographic circular 3D radar display ShaderMaterial (`Radar_Screen_Mount`)
+    // Frameless Titanfall 2 Forward-Sector 112-deg Holographic LIDAR Fan (`Radar_Screen_Mount`)
+    // Apex anchored at bottom-center (0.5, RADAR_APEX_V) directly over the physical Radar_Emitter_Pod.
     this.radarScreenMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
       transparent: true,
@@ -213,6 +215,11 @@ export class CockpitForegroundPass {
         uCollisionRisk: { value: 0.0 },
         uScanPulse: { value: 0.0 },
         uFlipRadarY: { value: 1.0 },
+        uAspect: { value: RADAR_ASPECT },
+        uApexV: { value: RADAR_APEX_V },
+        uFanRadius: { value: RADAR_FAN_RADIUS_V },
+        uFactionPrimary: { value: new THREE.Color(0x22e3f2) },
+        uFactionAccent: { value: new THREE.Color(0xff9d1c) },
         uTime: { value: 0.0 },
       },
       vertexShader: /* glsl */ `
@@ -228,6 +235,11 @@ export class CockpitForegroundPass {
         uniform float uCollisionRisk;
         uniform float uScanPulse;
         uniform float uFlipRadarY;
+        uniform float uAspect;
+        uniform float uApexV;
+        uniform float uFanRadius;
+        uniform vec3 uFactionPrimary;
+        uniform vec3 uFactionAccent;
         uniform float uTime;
         varying vec2 vUv;
 
@@ -235,56 +247,104 @@ export class CockpitForegroundPass {
           // glTF 2.0 meshes have UV v=0 at top whereas WebGLRenderTarget has v=1 at top;
           // flipping V aligns forward (-Z Three.js / +Z OpenCV) strictly UP toward the windshield.
           vec2 radarUv = vec2(vUv.x, mix(vUv.y, 1.0 - vUv.y, uFlipRadarY));
-          vec2 centered = radarUv - vec2(0.5);
-          float r = length(centered) * 2.0;
 
-          // Frameless circular Titanfall hologram: discard all pixels outside the circular bezel
-          if (r > 0.985) {
+          // Isometric polar coordinates centered at the bottom emitter apex (0.5, uApexV)
+          vec2 q = vec2((radarUv.x - 0.5) * uAspect, radarUv.y - uApexV);
+          float dist = length(q);
+          float rNorm = dist / uFanRadius;
+          float ang = atan(q.x, q.y); // 0 = straight up, +right, -left
+          float absAng = abs(ang);
+
+          // 112-deg forward tactical sector (+-56 deg = +-0.9774 rad) + small emitter hub around apex
+          const float HALF_FAN = 0.97738;
+          const float FOV_HALF = 0.78540; // +-45 deg active camera frustum
+          float angMargin = absAng - HALF_FAN;
+          // Convert angular excess into physical UV distance so side rail anti-aliasing is uniform
+          float sideDist = max(angMargin, 0.0) * max(dist, 0.08);
+          float radialExcess = rNorm - 1.0;
+
+          // Smooth fan aperture mask (including compact circular emitter hub rNorm <= 0.068 at apex)
+          float fanMask = (1.0 - smoothstep(-0.008, 0.014, radialExcess))
+                        * (1.0 - smoothstep(0.0, 0.014, sideDist));
+          float hubMask = 1.0 - smoothstep(0.052, 0.072, rNorm);
+          float aperture = max(fanMask, hubMask);
+          if (aperture < 0.004) {
             discard;
           }
 
-          // Forward-up fan wedge (top of radar screen); edge0 < edge1 per GLSL ES spec
-          float ang = atan(centered.x, centered.y);
-          float wedge = 1.0 - smoothstep(0.78, 1.12, abs(ang));
-
-          vec3 base = vec3(0.012, 0.046, 0.078);
+          float danger = clamp(uCollisionRisk, 0.0, 1.0);
+          vec3 hudCol = mix(uFactionPrimary, vec3(1.0, 0.22, 0.14), danger * 0.85);
+          vec3 base = mix(vec3(0.008, 0.036, 0.062), vec3(0.14, 0.018, 0.024), danger * 0.75);
           vec3 col = base;
           float pointBoost = 0.0;
 
           if (uHasRadar > 0.5) {
             vec3 tex = texture2D(uRadarTex, radarUv).rgb;
-            pointBoost = clamp(max(tex.r, max(tex.g, tex.b)) * 1.35, 0.0, 1.0);
-            col = mix(base, tex, 0.86 + 0.14 * wedge);
+            pointBoost = clamp(max(tex.r, max(tex.g, tex.b)) * 1.4, 0.0, 1.0);
+            col = mix(base, tex, 0.92);
           }
 
-          // Tactical range rings + subtle crosshair + rotating holo sweep
-          float ring1 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.35));
-          float ring2 = 1.0 - smoothstep(0.008, 0.022, abs(r - 0.70));
-          float crossH = 1.0 - smoothstep(0.004, 0.012, abs(centered.y));
-          float crossV = 1.0 - smoothstep(0.004, 0.012, abs(centered.x));
-          float gridLine = max(max(ring1, ring2), max(crossH, crossV) * 0.45);
-          col += vec3(0.08, 0.50, 0.58) * gridLine * 0.52;
+          // Concentric sector range arcs (33%, 66%, 100%) strictly inside the 112-deg fan
+          float inFan = step(absAng, HALF_FAN + 0.018) * step(0.065, rNorm);
+          float arc1 = (1.0 - smoothstep(0.005, 0.015, abs(rNorm - 0.33))) * inFan;
+          float arc2 = (1.0 - smoothstep(0.005, 0.015, abs(rNorm - 0.66))) * inFan;
+          float outerArc = (1.0 - smoothstep(0.006, 0.022, abs(rNorm - 0.985))) * inFan;
 
-          float sweep = 0.5 + 0.5 * sin(ang * 2.0 - uTime * 2.6);
-          col += vec3(0.05, 0.38, 0.36) * sweep * wedge * 0.22;
+          // Side boundary rails (+-56 deg) + subtle inner camera FOV rails (+-45 deg) + 0-deg boresight
+          float sideEdgePx = abs(absAng - HALF_FAN) * max(dist, 0.06);
+          float sideRail = (1.0 - smoothstep(0.004, 0.013, sideEdgePx)) * step(0.05, rNorm) * step(rNorm, 1.005);
 
-          // Active [SPACE] scan pulse wave expanding across hologram
+          float fovEdgePx = abs(absAng - FOV_HALF) * max(dist, 0.06);
+          float fovDash = smoothstep(0.25, 0.55, sin(rNorm * 46.0));
+          float fovRail = (1.0 - smoothstep(0.003, 0.010, fovEdgePx)) * step(0.12, rNorm) * step(rNorm, 0.97) * (0.35 + 0.65 * fovDash);
+
+          float centerPx = abs(q.x);
+          float centerTick = smoothstep(0.35, 0.65, sin(rNorm * 38.0));
+          float boresight = (1.0 - smoothstep(0.0025, 0.008, centerPx)) * step(0.10, rNorm) * step(rNorm, 0.97) * centerTick * 0.55;
+
+          // Outer rim degree ticks every 15 deg (-45..+45 deg) with highlighted 0-deg center notch
+          const float TICK_STEP = 0.26180; // 15 deg
+          float tickMod = abs(mod(ang + 0.5 * TICK_STEP, TICK_STEP) - 0.5 * TICK_STEP) * max(dist, 0.1);
+          float rimTicks = (1.0 - smoothstep(0.003, 0.010, tickMod)) * smoothstep(0.91, 0.93, rNorm) * step(rNorm, 0.995) * inFan;
+          float centerNotch = (1.0 - smoothstep(0.006, 0.015, abs(q.x))) * smoothstep(0.89, 0.92, rNorm) * step(rNorm, 1.005);
+
+          float gridLine = max(max(arc1 * 0.65, arc2 * 0.72), max(fovRail * 0.48, max(boresight, rimTicks * 0.85)));
+          float borderGlow = max(outerArc, sideRail);
+          col += hudCol * gridLine * 0.58;
+          col += hudCol * borderGlow * (0.95 + 0.40 * danger);
+          col += mix(uFactionAccent, vec3(1.0, 0.25, 0.15), danger) * centerNotch * 0.95;
+
+          // Emitter hub core glow tying the floating fan visually to Radar_Emitter_Pod
+          float hubRing = (1.0 - smoothstep(0.005, 0.015, abs(rNorm - 0.056))) * hubMask;
+          float hubCore = (1.0 - smoothstep(0.0, 0.042, rNorm)) * 0.45;
+          col += hudCol * (hubRing * 0.9 + hubCore);
+
+          // Ping-pong Titanfall LIDAR sweep beam scanning smoothly across +-54 deg
+          float sweepAng = sin(uTime * 1.45) * 0.94;
+          float sweepVelSign = cos(uTime * 1.45) >= 0.0 ? 1.0 : -1.0;
+          float dSweep = (ang - sweepAng) * sweepVelSign;
+          float beamLead = exp(-abs(ang - sweepAng) * 26.0);
+          float beamTrail = smoothstep(-0.42, 0.0, dSweep) * (1.0 - smoothstep(0.0, 0.03, dSweep)) * 0.42;
+          float sweepGlow = (beamLead * 0.55 + beamTrail) * inFan * smoothstep(0.06, 0.22, rNorm) * (1.0 - smoothstep(0.92, 1.0, rNorm));
+          col += hudCol * sweepGlow * 0.42;
+
+          // Active [SPACE] Sonar Pulse expanding cleanly as an arc strictly inside the fan
           float pulseBand = 0.0;
           if (uScanPulse > 0.005 && uScanPulse < 0.995) {
-            pulseBand = (1.0 - smoothstep(0.02, 0.09, abs(r - uScanPulse))) * (1.0 - uScanPulse);
-            col += vec3(0.24, 0.98, 1.0) * pulseBand * 0.95;
+            pulseBand = (1.0 - smoothstep(0.018, 0.075, abs(rNorm - uScanPulse))) * (1.0 - uScanPulse) * inFan;
+            col += mix(vec3(0.28, 0.98, 1.0), uFactionAccent, 0.25) * pulseBand * 1.1;
           }
 
-          float danger = clamp(uCollisionRisk, 0.0, 1.0);
-          float rimGlow = smoothstep(0.86, 0.96, r) * (1.0 - smoothstep(0.96, 0.985, r));
-          vec3 rimCol = mix(vec3(0.16, 0.88, 0.98), vec3(1.0, 0.20, 0.12), danger);
-          col += rimCol * rimGlow * (0.95 + 0.45 * danger);
-          col = mix(col, vec3(1.0, 0.18, 0.10), smoothstep(0.80, 0.97, r) * danger * 0.65);
+          // Danger perimeter wash along the outer arc
+          col = mix(col, vec3(1.0, 0.18, 0.10), smoothstep(0.78, 0.99, rNorm) * danger * 0.62 * inFan);
 
-          // Subtle holographic scanlines + clean circular edge feathering
-          float scanline = 0.92 + 0.08 * sin(vUv.y * 190.0);
-          float edgeMask = 1.0 - smoothstep(0.955, 0.985, r);
-          float alpha = clamp(0.66 + 0.22 * gridLine + 0.28 * pointBoost + 0.32 * rimGlow + 0.25 * pulseBand, 0.0, 0.96) * edgeMask;
+          // Subtle holographic scanlines + crisp aperture feathering
+          float scanline = 0.92 + 0.08 * sin(radarUv.y * 185.0);
+          float alpha = clamp(
+            0.56 + 0.24 * gridLine + 0.34 * borderGlow + 0.30 * pointBoost + 0.28 * pulseBand + 0.22 * hubRing,
+            0.0,
+            0.96
+          ) * aperture;
           gl_FragColor = vec4(col * scanline, alpha);
         }
       `,
@@ -314,7 +374,10 @@ export class CockpitForegroundPass {
     lowerDash.rotation.x = -0.35;
     this.proceduralGroup.add(lowerDash);
 
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.24), this.radarScreenMat);
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.24 * RADAR_ASPECT, 0.24),
+      this.radarScreenMat
+    );
     screen.position.set(0, -0.42, -0.995);
     screen.rotation.x = -0.28;
     this.proceduralGroup.add(screen);
@@ -384,9 +447,11 @@ export class CockpitForegroundPass {
         const mesh = obj as THREE.Mesh;
         mesh.frustumCulled = false;
 
-        // Bind live 3D RadarPass texture shader directly onto the recessed GLB radar screen plane
+        // Bind live 3D RadarPass fan shader directly onto the frameless GLB radar screen plane
+        // and widen X to match RADAR_ASPECT (1.44) so the 112-deg forward LIDAR fan fits cleanly
         if (name === 'Radar_Screen_Mount' || name.toLowerCase().includes('radar_screen_mount')) {
           mesh.material = this.radarScreenMat;
+          mesh.scale.set(RADAR_ASPECT, 1.0, 1.0);
           return;
         }
 
@@ -606,6 +671,13 @@ export class CockpitForegroundPass {
     this.radarScreenMat.uniforms.uCollisionRisk.value = risk;
     this.radarScreenMat.uniforms.uScanPulse.value = params.scanPulse;
     this.radarScreenMat.uniforms.uFlipRadarY.value = this.activeRig ? 1.0 : 0.0;
+    if (this.activeVariant === 'imc_heavy') {
+      (this.radarScreenMat.uniforms.uFactionPrimary.value as THREE.Color).setHex(0x38d6ff);
+      (this.radarScreenMat.uniforms.uFactionAccent.value as THREE.Color).setHex(0x9be7ff);
+    } else {
+      (this.radarScreenMat.uniforms.uFactionPrimary.value as THREE.Color).setHex(0x22e3f2);
+      (this.radarScreenMat.uniforms.uFactionAccent.value as THREE.Color).setHex(0xff9d1c);
+    }
     this.radarScreenMat.uniforms.uTime.value = params.timeSec;
   }
 }

@@ -14,13 +14,17 @@ import type { MapUpdateMsg } from '../protocol.ts';
  *     p_gl = B_3 * p_cv = (x, -y, -z)
  *     T_gl = B * T_cv * B^{-1}
  *   Preserves handedness and maps OpenCV forward (+Z) to Three.js forward (-Z) and OpenCV up (-Y) to Three.js up (+Y).
- * - Heading-Up Radar Camera:
- *   The overhead radar camera sits directly above `playerPosGl` looking straight down along `-Y`
- *   with `camera.up` smoothly tracking the Titan's horizontal Three.js forward direction
- *   `f_gl_xz = normalize(pose_cv[0][2], 0, -pose_cv[2][2])`. Thus the top of the circular
- *   cockpit radar ALWAYS aligns with the windshield center (Heading-Up), matching the top compass
- *   bar 1:1 while the camera height & frustum scale adapt automatically between real `d_ref`-normalized
- *   G4 point clouds (`~0.5..1.5` radius) and offline mock worlds (`~4..6` radius).
+ * - Titanfall 2 Forward-Sector LIDAR Fan Projection (Heading-Up, Aspect = 1.44):
+ *   Because Option A (`LingBot-Map 2.0`) reconstructs the camera's forward FOV (`+-60 deg`),
+ *   centering the player inside a 360-deg circle leaves two-thirds of the display empty.
+ *   Instead, the overhead camera (`aspect = 1.44`, `vFOV = 50 deg`) shifts its look-at target
+ *   forward along the Titan's horizontal heading `f_gl_xz` by `0.80 * halfH`:
+ *     p_target = p_player + (0.80 * halfH) * f_gl_xz
+ *   This places `p_player` at EXACTLY `radarUv = (0.5, 0.10)` (the bottom emitter apex) so
+ *   every world point at relative `(d_r, d_f)` projects isometrically onto the shader fan vector:
+ *     q_phys = ((u - 0.5) * aspect, v - 0.10) = (d_r, d_f) / (2 * halfH)
+ *   preserving exact true azimuth `atan2(d_r, d_f)` and radial distance while filling the
+ *   entire 112-deg (`+-56 deg`) holographic tactical fan edge-to-edge with live 3D points.
  * - Custom circular point-sprite GLSL shader projects world point diameter `s` onto the `rtSize`
  *   offscreen target with perspective attenuation:
  *     gl_PointSize = clamp(uPointScale / max(-mvPos.z, 0.25), uMinPointPx, uMaxPointPx)
@@ -33,11 +37,20 @@ import type { MapUpdateMsg } from '../protocol.ts';
  *   `pixelRatio` and overflows the RT's physical pixel bounds. Rely on `setRenderTarget(rt)` to
  *   bind the RT's physical viewport, then restore previous target, scissor state, and clear color.
  */
+export const RADAR_ASPECT = 1.44;
+export const RADAR_APEX_V = 0.10;
+export const RADAR_FAN_RADIUS_V = 0.84;
+// Forward target shift in halfH units so playerPosGl projects to exactly radarUv.y = RADAR_APEX_V:
+//   v_ndc = -0.80 => radarUv.y = 0.5 + 0.5 * (-0.80) = 0.10
+const RADAR_FORWARD_SHIFT_HALFH = 1.0 - 2.0 * RADAR_APEX_V; // 0.80
+const RADAR_TAN_HALF_VFOV = Math.tan(THREE.MathUtils.degToRad(25)); // ~0.4663
+
 export class RadarPass {
   public readonly scene = new THREE.Scene();
-  public readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);
+  public readonly camera = new THREE.PerspectiveCamera(50, RADAR_ASPECT, 0.05, 120);
 
-  private readonly rtSize = 256;
+  private readonly rtHeight = 256;
+  private readonly rtWidth = Math.round(256 * RADAR_ASPECT); // 368 px
   private readonly renderTarget: THREE.WebGLRenderTarget;
 
   private readonly maxPoints = 4096;
@@ -46,11 +59,10 @@ export class RadarPass {
   private readonly colors = new Float32Array(this.maxPoints * 3);
 
   private readonly pointSpriteMat: THREE.ShaderMaterial;
-  private readonly frustumLines: THREE.LineSegments;
-  private readonly frustumPoseMat = new THREE.Matrix4();
+  private readonly playerChevron: THREE.LineSegments;
+  private readonly chevronPoseMat = new THREE.Matrix4();
   private readonly scaleMat = new THREE.Matrix4();
-  private readonly ringGroup = new THREE.Group();
-  private readonly trailMax = 96;
+  private readonly trailMax = 64;
   private readonly trailPositions = new Float32Array(this.trailMax * 3);
   private readonly trailGeometry = new THREE.BufferGeometry();
   private trailCount = 0;
@@ -72,17 +84,18 @@ export class RadarPass {
 
   private readonly basis4 = new THREE.Matrix4().makeScale(1, -1, -1);
   private readonly tmpMat4 = new THREE.Matrix4();
-  private readonly targetCamPos = new THREE.Vector3(0, 2.8, 0);
+  private readonly targetCamPos = new THREE.Vector3(0, 2.2, -0.8);
+  private readonly camLookAt = new THREE.Vector3(0, 0, -0.8);
   private readonly targetUpGl = new THREE.Vector3(0, 0, -1);
   private readonly currentUpGl = new THREE.Vector3(0, 0, -1);
   private readonly playerPosGl = new THREE.Vector3(0, 0, 0);
-  private adaptiveHalfSpan = 1.25;
-  private smoothedCamHeight = 2.7;
+  private adaptiveFanRange = 1.1;
+  private smoothedCamHeight = 1.5;
   private currentCollisionRisk = 0.0;
   private readonly savedClearColor = new THREE.Color();
 
   constructor() {
-    this.renderTarget = new THREE.WebGLRenderTarget(this.rtSize, this.rtSize, {
+    this.renderTarget = new THREE.WebGLRenderTarget(this.rtWidth, this.rtHeight, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
@@ -91,8 +104,8 @@ export class RadarPass {
     });
 
     this.camera.up.set(0, 0, -1);
-    this.camera.position.set(0, 6.0, 0);
-    this.camera.lookAt(0, 0, 0);
+    this.camera.position.set(0, 1.5, -0.56);
+    this.camera.lookAt(0, 0, -0.56);
 
     this.pointGeometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.pointGeometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
@@ -141,46 +154,32 @@ export class RadarPass {
     points.frustumCulled = false;
     this.scene.add(points);
 
-    // Wireframe pyramid frustum pointing along Three.js -Z with apex at local origin (0, 0, 0)
-
-    const apex = [0, 0, 0];
-    const zFar = -0.75;
-    const hw = 0.55;
-    const hh = 0.31;
-    const c0 = [-hw, hh, zFar];
-    const c1 = [hw, hh, zFar];
-    const c2 = [hw, -hh, zFar];
-    const c3 = [-hw, -hh, zFar];
-    const frustumVerts = new Float32Array([
-      ...apex, ...c0, ...apex, ...c1, ...apex, ...c2, ...apex, ...c3,
-      ...c0, ...c1, ...c1, ...c2, ...c2, ...c3, ...c3, ...c0,
+    // Compact Titan heading chevron anchored right at the bottom fan apex (Three.js -Z forward)
+    const tip = [0, 0, -0.22];
+    const leftWing = [-0.14, 0, 0.06];
+    const rightWing = [0.14, 0, 0.06];
+    const notch = [0, 0, -0.02];
+    const chevronVerts = new Float32Array([
+      ...tip, ...leftWing,
+      ...leftWing, ...notch,
+      ...notch, ...rightWing,
+      ...rightWing, ...tip,
     ]);
-    const frustumGeo = new THREE.BufferGeometry();
-    frustumGeo.setAttribute('position', new THREE.BufferAttribute(frustumVerts, 3));
-    this.frustumLines = new THREE.LineSegments(
-      frustumGeo,
-      new THREE.LineBasicMaterial({ color: 0x22ffff })
+    const chevronGeo = new THREE.BufferGeometry();
+    chevronGeo.setAttribute('position', new THREE.BufferAttribute(chevronVerts, 3));
+    this.playerChevron = new THREE.LineSegments(
+      chevronGeo,
+      new THREE.LineBasicMaterial({ color: 0x38f2ff, depthTest: false })
     );
-    this.frustumLines.matrixAutoUpdate = false;
-    this.scene.add(this.frustumLines);
-
-    const makeRing = (radius: number, color: number, opacity: number) => {
-      const m = new THREE.Mesh(
-        new THREE.RingGeometry(radius - 0.02, radius + 0.02, 48),
-        new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity })
-      );
-      m.rotation.x = -Math.PI / 2;
-      return m;
-    };
-    this.ringGroup.add(makeRing(1.0, 0x38bdf8, 0.35));
-    this.ringGroup.add(makeRing(2.5, 0x22c55e, 0.28));
-    this.scene.add(this.ringGroup);
+    this.playerChevron.matrixAutoUpdate = false;
+    this.playerChevron.renderOrder = 7;
+    this.scene.add(this.playerChevron);
 
     this.trailGeometry.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3));
     this.trailGeometry.setDrawRange(0, 0);
     const trail = new THREE.Line(
       this.trailGeometry,
-      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 })
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 })
     );
     trail.frustumCulled = false;
     this.scene.add(trail);
@@ -237,14 +236,12 @@ export class RadarPass {
     this.playerPosGl.set(0, 0, 0);
     this.targetUpGl.set(0, 0, -1);
     this.currentUpGl.set(0, 0, -1);
-    this.adaptiveHalfSpan = 1.25;
-    this.smoothedCamHeight = 2.7;
+    this.adaptiveFanRange = 1.1;
+    this.smoothedCamHeight = 1.5;
     this.currentCollisionRisk = 0.0;
-    this.frustumPoseMat.identity();
-    this.frustumLines.matrix.identity();
-    this.frustumLines.matrixWorldNeedsUpdate = true;
-    this.ringGroup.position.set(0, 0, 0);
-    this.ringGroup.scale.setScalar(0.5);
+    this.chevronPoseMat.identity();
+    this.playerChevron.matrix.identity();
+    this.playerChevron.matrixWorldNeedsUpdate = true;
     this.hasActiveBeacon = false;
     this.beaconProximity = 0.0;
     this.beaconInRange = false;
@@ -252,8 +249,8 @@ export class RadarPass {
     this.beaconGroup.visible = false;
     this.beaconLine.visible = false;
     this.camera.up.set(0, 0, -1);
-    this.camera.position.set(0, 2.7, 0);
-    this.camera.lookAt(0, 0, 0);
+    this.camera.position.set(0, 1.5, -0.56);
+    this.camera.lookAt(0, 0, -0.56);
   }
 
   public updateBeacon(
@@ -316,7 +313,7 @@ export class RadarPass {
         pose[2][0], pose[2][1], pose[2][2], pose[2][3],
         0, 0, 0, 1
       );
-      this.frustumPoseMat.multiplyMatrices(this.basis4, this.tmpMat4).multiply(this.basis4);
+      this.chevronPoseMat.multiplyMatrices(this.basis4, this.tmpMat4).multiply(this.basis4);
       this.playerPosGl.set(pose[0][3], -pose[1][3], -pose[2][3]);
 
       // Heading-Up vector in Three.js XZ plane: B_3 * (pose_cv column 2) = (fx, -fy, -fz)
@@ -339,7 +336,7 @@ export class RadarPass {
       (this.trailGeometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    // Estimate 75th-percentile XZ cloud spread around the player for adaptive radar zoom
+    // Estimate 75th-percentile forward XZ cloud depth so the 112-deg fan stays richly populated
     if (Array.isArray(pts) && pts.length >= 8) {
       const sampleCount = Math.min(pts.length, 160);
       const stride = Math.max(1, Math.floor(pts.length / sampleCount));
@@ -347,16 +344,18 @@ export class RadarPass {
       for (let i = 0; i < pts.length; i += stride) {
         const dx = pts[i][0] - this.playerPosGl.x;
         const dz = -pts[i][2] - this.playerPosGl.z;
+        // Favor points inside the forward hemisphere for fan zoom calculation
+        const fwd = dx * this.targetUpGl.x + dz * this.targetUpGl.z;
         const r = Math.hypot(dx, dz);
-        if (Number.isFinite(r) && r > 0.05) {
+        if (Number.isFinite(r) && r > 0.05 && fwd > -0.15 * r) {
           dists.push(r);
         }
       }
       if (dists.length >= 4) {
         dists.sort((a, b) => a - b);
-        const p75 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.72))];
-        const spanSample = THREE.MathUtils.clamp(p75 * 1.15, 0.55, 6.5);
-        this.adaptiveHalfSpan = this.adaptiveHalfSpan * 0.72 + spanSample * 0.28;
+        const p75 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.75))];
+        const rangeSample = THREE.MathUtils.clamp(p75 * 1.18, 0.58, 8.0);
+        this.adaptiveFanRange = this.adaptiveFanRange * 0.72 + rangeSample * 0.28;
       }
     }
   }
@@ -365,20 +364,22 @@ export class RadarPass {
     const dt = Math.min(Math.max(dtSec, 0), 0.1);
     const alpha = 1.0 - Math.exp(-8.0 * dt);
 
-    // Ensure radar half-span comfortably frames both the local point cloud and the active beacon
-    let desiredHalfSpan = this.adaptiveHalfSpan;
+    // Frame both the live LingBot-Map forward point cloud and the active beacon cleanly inside the fan
+    let desiredFanRange = this.adaptiveFanRange;
     if (this.hasActiveBeacon) {
       const bDist = Math.hypot(
         this.beaconPosGl.x - this.playerPosGl.x,
         this.beaconPosGl.z - this.playerPosGl.z
       );
-      desiredHalfSpan = Math.max(desiredHalfSpan, Math.min(7.5, Math.max(0.55, bDist * 1.75)));
+      desiredFanRange = Math.max(desiredFanRange, Math.min(9.0, Math.max(0.55, bDist * 1.38)));
     }
-    // vFOV = 50 deg -> tan(25 deg) ~= 0.4663 -> camHeight = halfSpan / tan(25 deg)
-    const targetCamHeight = THREE.MathUtils.clamp(desiredHalfSpan / 0.4663, 1.15, 16.0);
+    // Fan outer arc covers `2 * RADAR_FAN_RADIUS_V * halfH` = `1.68 * halfH` in world units
+    const targetHalfH = desiredFanRange / (2.0 * RADAR_FAN_RADIUS_V);
+    const targetCamHeight = THREE.MathUtils.clamp(targetHalfH / RADAR_TAN_HALF_VFOV, 0.75, 16.0);
     this.smoothedCamHeight += (targetCamHeight - this.smoothedCamHeight) * alpha;
+    const activeHalfH = this.smoothedCamHeight * RADAR_TAN_HALF_VFOV;
 
-    // Smooth Heading-Up camera orientation so windshield forward always points UP on radar
+    // Smooth Heading-Up orientation so windshield forward ALWAYS points straight UP from the bottom apex
     this.currentUpGl.lerp(this.targetUpGl, 1.0 - Math.exp(-10.0 * dt));
     if (this.currentUpGl.lengthSq() < 1e-4) {
       this.currentUpGl.copy(this.targetUpGl);
@@ -387,31 +388,36 @@ export class RadarPass {
     }
     this.camera.up.copy(this.currentUpGl);
 
+    // Shift overhead look-at forward by `0.80 * activeHalfH` so playerPosGl lands on radarUv = (0.5, 0.10)
+    const fwdShift = RADAR_FORWARD_SHIFT_HALFH * activeHalfH;
+    this.camLookAt.set(
+      this.playerPosGl.x + this.currentUpGl.x * fwdShift,
+      this.playerPosGl.y,
+      this.playerPosGl.z + this.currentUpGl.z * fwdShift
+    );
     this.targetCamPos.set(
-      this.playerPosGl.x,
-      this.playerPosGl.y + this.smoothedCamHeight,
-      this.playerPosGl.z
+      this.camLookAt.x,
+      this.camLookAt.y + this.smoothedCamHeight,
+      this.camLookAt.z
     );
     this.camera.position.lerp(this.targetCamPos, alpha);
-    this.camera.lookAt(this.playerPosGl);
+    this.camera.lookAt(this.camLookAt);
 
-    // Scale frustum, range rings, points, and beacon proportionally to adaptive radar zoom
-    const viewScale = this.smoothedCamHeight / 5.5;
+    // Scale player chevron, points, and beacon proportionally to adaptive fan zoom
+    const viewScale = this.smoothedCamHeight / 4.2;
     this.scaleMat.makeScale(viewScale, viewScale, viewScale);
-    this.frustumLines.matrix.multiplyMatrices(this.frustumPoseMat, this.scaleMat);
-    this.frustumLines.matrixWorldNeedsUpdate = true;
+    this.playerChevron.matrix.multiplyMatrices(this.chevronPoseMat, this.scaleMat);
+    this.playerChevron.matrixWorldNeedsUpdate = true;
 
-    this.ringGroup.position.copy(this.playerPosGl);
-    this.ringGroup.scale.setScalar((this.smoothedCamHeight * 0.4663) / 2.6);
-    this.pointSpriteMat.uniforms.uPointScale.value = 34.0 * viewScale;
+    this.pointSpriteMat.uniforms.uPointScale.value = 26.0 * viewScale;
 
     if (this.hasActiveBeacon) {
       const rate = this.beaconInRange ? 2.6 : 0.9 + 1.4 * this.beaconProximity;
       this.beaconPulsePhase = (this.beaconPulsePhase + dt * rate) % 1.0;
       this.beaconDiamond.rotation.y += dt * (this.beaconInRange ? 4.2 : 2.1);
-      const bobScale = (this.beaconInRange ? 1.25 : 0.95) * viewScale;
+      const bobScale = (this.beaconInRange ? 1.15 : 0.88) * viewScale;
       this.beaconDiamond.scale.setScalar(bobScale);
-      const ringScale = (0.7 + this.beaconPulsePhase * (this.beaconInRange ? 2.4 : 1.9)) * viewScale;
+      const ringScale = (0.65 + this.beaconPulsePhase * (this.beaconInRange ? 2.2 : 1.75)) * viewScale;
       this.beaconRing.scale.setScalar(ringScale);
       this.beaconRingMat.opacity = (1.0 - this.beaconPulsePhase) * (this.beaconInRange ? 0.95 : 0.72);
 
