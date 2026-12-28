@@ -126,6 +126,7 @@ function triggerReset(openModal = true): void {
   cameraCtrl.clearInputs();
   framePacer.clear();
   radarPass.clear();
+  wsClient.resetStreamDiagnostics();
   hud.clearError();
   hud.hideSettlement();
   if (openModal && document.pointerLockElement === canvas) {
@@ -548,6 +549,7 @@ function animate(nowMs: number): void {
     renderer.render(foregroundPass.scene, foregroundPass.camera);
   }
 
+  const linkTel = wsClient.getLinkTelemetry(nowMs);
   hud.updateTick({
     nowMs,
     renderFps: measuredRenderFps,
@@ -557,6 +559,14 @@ function animate(nowMs: number): void {
     bufferCap: framePacer.capacity,
     ackEventId: paced.ackEventId,
     ackRttMs: cameraCtrl.ackRttMs,
+    wsLinkRttMs: linkTel.wsLinkRttMs,
+    wsPingStallMs: linkTel.wsPingStallMs,
+    httpProbeRttMs: linkTel.httpProbeRttMs,
+    frameGapMs: linkTel.frameGapMs,
+    maxFrameGapMs: linkTel.maxFrameGapMs,
+    streamMbps: linkTel.streamMbps,
+    avgFrameKb: linkTel.avgFrameKb,
+    serverDroppedFrames: linkTel.serverDroppedFrames,
     calibratingRemainSec: cameraCtrl.calibrationRemainingSeconds(nowMs),
     activeKeys: cameraCtrl.activeKeys,
     yawRad: cameraCtrl.yaw,

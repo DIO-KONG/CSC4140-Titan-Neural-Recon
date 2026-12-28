@@ -49,7 +49,10 @@ export class HUDController {
   private readonly elNeuralFps: HTMLElement;
   private readonly elChunkMs: HTMLElement;
   private readonly elBuffer: HTMLElement;
+  private readonly elLinkRtt: HTMLElement;
   private readonly elAck: HTMLElement;
+  private readonly elFrameGap: HTMLElement;
+  private readonly elStreamBw: HTMLElement;
   private readonly elKeys: HTMLElement;
   private readonly elReconPts: HTMLElement;
   private readonly elReconDist: HTMLElement;
@@ -137,7 +140,10 @@ export class HUDController {
     this.elNeuralFps = document.getElementById('hud-neural-fps')!;
     this.elChunkMs = document.getElementById('hud-chunk-ms')!;
     this.elBuffer = document.getElementById('hud-buffer')!;
+    this.elLinkRtt = document.getElementById('hud-link-rtt')!;
     this.elAck = document.getElementById('hud-ack')!;
+    this.elFrameGap = document.getElementById('hud-frame-gap')!;
+    this.elStreamBw = document.getElementById('hud-stream-bw')!;
     this.elKeys = document.getElementById('hud-keys')!;
     this.elReconPts = document.getElementById('hud-recon-pts')!;
     this.elReconDist = document.getElementById('hud-recon-dist')!;
@@ -544,6 +550,14 @@ export class HUDController {
     bufferCap: number;
     ackEventId: number;
     ackRttMs: number;
+    wsLinkRttMs: number | null;
+    wsPingStallMs: number;
+    httpProbeRttMs: number | null;
+    frameGapMs: number;
+    maxFrameGapMs: number;
+    streamMbps: number;
+    avgFrameKb: number;
+    serverDroppedFrames: number;
     calibratingRemainSec: number;
     activeKeys: Set<string>;
     yawRad: number;
@@ -609,7 +623,47 @@ export class HUDController {
     this.elNeuralFps.textContent = String(params.neuralFps);
     this.elChunkMs.textContent = `${params.chunkGenMs.toFixed(0)} ms`;
     this.elBuffer.textContent = `${params.bufferDepth} / ${params.bufferCap}`;
+
+    // 1. Pure Link RTT (WS ping/pong + HTTP probe) — zero GPU involvement
+    const httpTxt =
+      params.httpProbeRttMs !== null ? ` (HTTP ${params.httpProbeRttMs.toFixed(0)}ms)` : '';
+    if (params.wsPingStallMs >= 1200) {
+      this.elLinkRtt.textContent = `STALL ${(params.wsPingStallMs / 1000).toFixed(1)}s!${httpTxt}`;
+      this.elLinkRtt.style.color = '#f87171';
+    } else if (params.wsLinkRttMs !== null) {
+      this.elLinkRtt.textContent = `${params.wsLinkRttMs.toFixed(0)} ms${httpTxt}`;
+      this.elLinkRtt.style.color =
+        params.wsLinkRttMs > 420 ? '#f87171' : params.wsLinkRttMs > 280 ? '#fbbf24' : '#4ade80';
+    } else {
+      this.elLinkRtt.textContent = params.httpProbeRttMs !== null ? `probing${httpTxt}` : '--';
+      this.elLinkRtt.style.color = '';
+    }
+
+    // 2. True Streaming E2E Input-to-Frame Latency (control -> GPU chunk -> encode -> browser)
     this.elAck.textContent = `#${params.ackEventId} (${params.ackRttMs.toFixed(0)} ms)`;
+
+    // 3. Live Inter-Frame Arrival Gap & Peak Stall (pinpoints freezes immediately!)
+    if (params.frameGapMs > 0 || params.maxFrameGapMs > 0) {
+      const gapStr =
+        params.frameGapMs >= 1000
+          ? `${(params.frameGapMs / 1000).toFixed(1)}s`
+          : `${params.frameGapMs.toFixed(0)} ms`;
+      const maxStr =
+        params.maxFrameGapMs >= 1000
+          ? `${(params.maxFrameGapMs / 1000).toFixed(1)}s`
+          : `${params.maxFrameGapMs.toFixed(0)} ms`;
+      this.elFrameGap.textContent = `${gapStr} · max ${maxStr}`;
+      this.elFrameGap.style.color =
+        params.frameGapMs >= 1500 ? '#f87171' : params.frameGapMs >= 450 ? '#fbbf24' : '';
+    } else {
+      this.elFrameGap.textContent = '--';
+      this.elFrameGap.style.color = '';
+    }
+
+    // 4. Live Stream Bandwidth, Average Frame Size & Server Dropped Frames
+    this.elStreamBw.textContent = `${params.streamMbps.toFixed(2)} Mbps · ${params.avgFrameKb.toFixed(0)} KB · drop ${params.serverDroppedFrames}`;
+    this.elStreamBw.style.color = params.serverDroppedFrames > 0 ? '#fbbf24' : '';
+
     this.elModelName.textContent = params.modelLabel;
 
     // Highlight live keys in bottom-left Demo Input OSD

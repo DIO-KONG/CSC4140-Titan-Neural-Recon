@@ -373,6 +373,17 @@ class RealtimeStreamingServer:
                         self.engine.reset_level()
                         if self.game_loop is not None:
                             self._enqueue_game_state(self.game_loop.reset())
+                    elif mtype == "ping":
+                        await ws.send(
+                            msgspec.msgpack.encode(
+                                {
+                                    "type": "pong",
+                                    "client_ts_ms": msg.get("client_ts_ms"),
+                                    "server_ts_ms": int(time.time() * 1000),
+                                    "dropped_ws_frames": self._dropped_ws_frames,
+                                }
+                            )
+                        )
             except websockets.ConnectionClosed:
                 pass
             except Exception:

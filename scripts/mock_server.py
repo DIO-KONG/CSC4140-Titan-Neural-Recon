@@ -809,6 +809,17 @@ async def handle_client(
                     await ws.send(msgspec.msgpack.encode(gstate))
                     if replay is not None:
                         replay_reset_event.set()
+                elif mtype == "ping":
+                    await ws.send(
+                        msgspec.msgpack.encode(
+                            {
+                                "type": "pong",
+                                "client_ts_ms": msg.get("client_ts_ms"),
+                                "server_ts_ms": int(time.time() * 1000),
+                                "dropped_ws_frames": 0,
+                            }
+                        )
+                    )
         except websockets.ConnectionClosed:
             pass
         finally:

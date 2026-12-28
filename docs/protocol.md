@@ -236,6 +236,21 @@
   - `beacon_proximity`（`0.0 ~ 1.0`）与 `beacon_in_range`（`bool`）：归一化信号接近度与可捕获标志，驱动 Pass 1 GLSL 战术信号反馈与准星锁定态。
 - 具体玩法字段与胜负判定规则由团队（尤其 Member C 与 Member B）协商细化，可按需通过向后兼容的可选字段扩展。
 
+### 2.6 应用层线路心跳与纯链路 RTT 探测（`ping` / `pong`，可选）
+- 客户端可按 1 Hz 在同一条 WebSocket 上发送轻量 `ping`（仅 16 字节，不经过 GPU 推理队列），用于将**纯线路延迟（Link RTT）**与**真推流端到端输入延迟（Stream E2E Ack）**解耦排查：
+```json
+// Client -> Server
+{ "type": "ping", "client_ts_ms": 1798436000123 }
+
+// Server -> Client (recv_loop 立即原样回传)
+{
+  "type": "pong",
+  "client_ts_ms": 1798436000123,
+  "server_ts_ms": 1798436000245,
+  "dropped_ws_frames": 0
+}
+```
+
 ---
 
 ## 3. 版本变更约定

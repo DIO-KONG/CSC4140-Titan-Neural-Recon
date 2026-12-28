@@ -583,3 +583,28 @@ def test_causal_zero_tail_vae_fastpath_exact_and_fallback() -> None:
     res_div = pipe_div.vae.encode([u_zero])[0]
     assert pipe_div.vae.calls == [81, 1201]
     assert res_div.shape == (4, 301, 2, 2)
+
+
+def test_ws_ping_pong_link_rtt() -> None:
+    """Verify lightweight application-level ping/pong replies immediately without GPU involvement."""
+    async def _run() -> None:
+        cfg = EngineConfig(backend="dry", width=256, height=144, chunk_size=2, frame_num=65, dry_chunk_seconds=0.25)
+        engine = WorldEngine(cfg)
+        engine.build_and_start()
+        srv = RealtimeStreamingServer(engine)
+        srv.attach_loop(asyncio.get_running_loop())
+        try:
+            async with websockets.serve(srv.handle_client, "127.0.0.1", 0, compression=None, max_size=2**23) as ws_srv:
+                port = ws_srv.sockets[0].getsockname()[1]
+                async with websockets.connect(f"ws://127.0.0.1:{port}/v1/realtime_video/generate", compression=None) as ws:
+                    await ws.send(msgspec.msgpack.encode({"type": "ping", "client_ts_ms": 12345.5}))
+                    pong = msgspec.msgpack.decode(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                    assert pong["type"] == "pong"
+                    assert pong["client_ts_ms"] == pytest.approx(12345.5)
+                    assert isinstance(pong["server_ts_ms"], int)
+                    assert pong["dropped_ws_frames"] == 0
+        finally:
+            engine.close(timeout=5.0)
+
+    asyncio.run(_run())
+

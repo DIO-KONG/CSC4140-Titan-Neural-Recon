@@ -159,7 +159,14 @@ export interface GameStateMsg {
   server_ts_ms?: number;
 }
 
-export type ServerMsg = ReadyMsg | ErrorMsg | FrameMsg | MapUpdateMsg | GameStateMsg;
+export interface PongMsg {
+  type: 'pong';
+  client_ts_ms?: number;
+  server_ts_ms?: number;
+  dropped_ws_frames?: number;
+}
+
+export type ServerMsg = ReadyMsg | ErrorMsg | FrameMsg | MapUpdateMsg | GameStateMsg | PongMsg;
 
 export interface HealthPayload {
   status: string;
