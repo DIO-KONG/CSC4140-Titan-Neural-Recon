@@ -379,37 +379,45 @@ class RealtimeStreamingServer:
             await initialized.wait()
             last_game_tick = time.monotonic()
             sent_first_frame = False
+
             while not stop_event.is_set():
                 send_wake.clear()
-                data: bytes | None = None
-                try:
-                    data = map_q.get_nowait()
-                except asyncio.QueueEmpty:
-                    try:
-                        data = frame_q.get_nowait()
-                        sent_first_frame = True
-                    except asyncio.QueueEmpty:
-                        if sent_first_frame:
-                            try:
-                                data = game_q.get_nowait()
-                            except asyncio.QueueEmpty:
-                                pass
-                if data is None:
-                    now_m = time.monotonic()
-                    if sent_first_frame and self.game_loop is not None and (now_m - last_game_tick) >= 1.0:
-                        last_game_tick = now_m
-                        gstate, _ = self.game_loop.tick()
-                        data = msgspec.msgpack.encode(gstate)
-                    else:
-                        try:
-                            await asyncio.wait_for(send_wake.wait(), timeout=0.25)
-                        except asyncio.TimeoutError:
-                            pass
+                now_m = time.monotonic()
+                if (
+                    sent_first_frame
+                    and self.game_loop is not None
+                    and now_m - last_game_tick >= 1.0
+                ):
+                    last_game_tick = now_m
+                    gstate, _ = self.game_loop.tick()
+                    self._enqueue_drop_oldest(
+                        game_q, msgspec.msgpack.encode(gstate), send_wake, False
+                    )
+
+                sent_any = False
+                # Give each queue a turn even during continuous streaming.
+                for q in (game_q, map_q, frame_q):
+                    if q is game_q and not sent_first_frame:
                         continue
-                try:
-                    await ws.send(data)
-                except websockets.ConnectionClosed:
-                    break
+                    try:
+                        data = q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        continue
+                    try:
+                        await ws.send(data)
+                    except websockets.ConnectionClosed:
+                        return
+                    if q is frame_q:
+                        sent_first_frame = True
+                    sent_any = True
+
+                if sent_any:
+                    await asyncio.sleep(0)
+                else:
+                    try:
+                        await asyncio.wait_for(send_wake.wait(), timeout=0.25)
+                    except asyncio.TimeoutError:
+                        pass
 
         try:
             await asyncio.gather(recv_loop(), send_loop())
