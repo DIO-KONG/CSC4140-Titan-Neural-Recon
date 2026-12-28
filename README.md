@@ -3,6 +3,7 @@
 A playable, closed-loop real-time interactive generative game powered by **`robbyant/lingbot-world-v2-1.3b-causal-fast`** and **`LingBot-Map 2.0`**, combining an **18–20 FPS cloud neural world engine** (`832×464`, Hybrid Pathway A+B) and **bounded-FOV streaming 3D reconstruction** with a **60+ FPS local WebGL2 + Three.js hybrid CG frontend** decoupled via [`docs/protocol.md`](docs/protocol.md) (v0.2).
 
 - **Technical Report (6-page SIGGRAPH PDF)**: [`docs/report/main.pdf`](docs/report/main.pdf) ([LaTeX source](docs/report/main.tex))
+- **Team Contribution Statement**: [`CONTRIBUTION.md`](CONTRIBUTION.md)
 - **Mandatory AI Disclosure Log**: [`AI_Usage_Log.md`](AI_Usage_Log.md)
 - **Measured Hardware Benchmarks & Ablations**: [`benchmarks/`](benchmarks/README.md)
 
@@ -48,9 +49,29 @@ cd client && npm run dev
 ```
 Open **`http://localhost:5173/`** in Chrome/Edge (connects automatically to `ws://127.0.0.1:30000/v1/realtime_video/generate`, or pass `?ws=wss://colab.diokong.com/v1/realtime_video/generate` when the live cloud GPU node is online).
 
-### 3. Live Cloud GPU Deployment (Google Colab G4 — RTX PRO 6000 96 GB)
-- Notebook launcher (recommended): [`scripts/colab/csc4140_g4_server.ipynb`](scripts/colab/csc4140_g4_server.ipynb)
-- Detailed setup & weight download instructions (no multi-GB weights committed to Git): [`docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md`](docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md)
+### 3. Live Cloud GPU Streaming & Standalone Single-GPU Server Setup
+
+> **Note for TAs / Graders without an RTX PRO 6000 (96 GB) or RTX 5090 (32 GB)**:  
+> If the TA grading team does not have access to an RTX PRO 6000 / 32 GB+ Blackwell GPU, please email **Wenhao Huang (`wenhaohuang1@link.cuhk.edu.cn`)** to schedule a grading time window. I will pre-warm and host the live GPU streaming backend on **`wss://colab.diokong.com/v1/realtime_video/generate`** ahead of time, so you only need to run the local frontend (`cd client && npm run dev`) and open **`http://localhost:5173/?ws=wss://colab.diokong.com/v1/realtime_video/generate`** in Chrome/Edge with zero cloud GPU setup.
+
+#### Option A — Reproducible Standalone Linux GPU Server (Generic, No Personal Drive/Tunnel Required)
+On any Linux machine with a `>= 32 GB` Blackwell/Ada/Hopper GPU (e.g., RTX 5090, RTX PRO 6000, H100), install `kaarelkaarelson/lingbot-world-v2-realtime`, `Robbyant/lingbot-map`, and `pip install -r requirements-server.txt`, download weights from Hugging Face (`robbyant/lingbot-world-v2-1.3b-causal-fast`, shared T5/VAE from `robbyant/lingbot-world-v2-14b-causal-fast`, and `robbyant/lingbot-map-v2-base-streaming` via `HF_TOKEN`), and launch the standalone server directly:
+```bash
+./.venv/bin/python -m server.ws_server \
+  --backend lingbot \
+  --recon-backend lingbot_map2 \
+  --lingbot-repo /path/to/lingbot-world-v2-realtime \
+  --ckpt-dir /path/to/lingbot-world-v2-1.3b-causal-fast \
+  --assets-dir /path/to/lingbot-world-v2-14b-causal-fast \
+  --map2-repo /path/to/lingbot-map \
+  --map2-weights /path/to/lingbot-map-v2-base-streaming \
+  --host 0.0.0.0 --port 30000 \
+  --quality 76 --use-raw-first-frame
+```
+Then connect the local frontend to `http://localhost:5173/?ws=ws://<SERVER_IP>:30000/v1/realtime_video/generate` (run `./.venv/bin/python -m server.ws_server --help` for all options).
+
+#### Option B — Personal Colab G4 Reference Helpers (Non-Portable Ops Scripts)
+The files under `scripts/colab/` (such as [`scripts/colab/csc4140_g4_server.ipynb`](scripts/colab/csc4140_g4_server.ipynb), `bootstrap_g4.sh`, and `start_tunnel.py`) are **Wenhao's personal Colab G4 deployment helpers** referencing his private Google Drive weight cache and personal Cloudflare Named Tunnel (`colab.diokong.com`). They are retained for operational transparency (see [`docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md`](docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md)); external graders reproducing the server on their own hardware should use the generic `python -m server.ws_server` workflow in **Option A** above.
 
 ### 4. Automated Verification Suite
 ```bash
@@ -89,6 +110,7 @@ cd client && npm test && npm run build              # 9 Vitest CG math tests + T
 | `docs/protocol.md` | Client–server WebSocket + MessagePack wire contract (v0.2) |
 | `scripts/` | Offline `mock_server.py`, `validate_first_frame.py`, `plot_benchmarks.py`, and Colab deployment scripts |
 | `tests/` | Automated Python unit & integration tests (`pytest`) |
+| `CONTRIBUTION.md` | Verifiable Git/PR-backed per-member contribution statement |
 | `AI_Usage_Log.md` | Transparent disclosure of AI coding assistants, asset pipelines, and manual engineering fixes |
 
 ---
