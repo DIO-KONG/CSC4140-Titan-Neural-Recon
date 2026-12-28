@@ -99,8 +99,46 @@ describe('SE(3) Camera Kinematics & Latency Residual', () => {
 
     // Forward ray (0,0,1) rotated by positive yaw around OpenCV +Y maps x > 0
     const ray = new THREE.Vector3(0, 0, 1).applyMatrix3(deltaR);
-    expect(ray.x).toBeGreaterThan(0.05);
+    expect(ray.x).toBeGreaterThan(0.01);
     expect(ray.z).toBeGreaterThan(0.95);
+  });
+
+  it('applies C^1 smooth velocity ramp-up, crisp release decay, and coupled turn-translation damping', () => {
+    const ctrl = new CameraSE3Controller();
+    ctrl.resetAll(0);
+    const t0 = CALIBRATION_MS + 50;
+    ctrl.syncFromServerPoseIfNeeded(t0, buildPoseMatrix4x4(0, 0, 0, 0, 0));
+
+    // Hold W: velocity ramps smoothly from 0 (never jumping immediately to full WALK_SPEED on frame 1)
+    ctrl.handleKeyDown('W');
+    ctrl.step(0.016, t0 + 16);
+    const v1 = ctrl.getVelocities().vz;
+    expect(v1).toBeGreaterThan(0);
+    expect(v1).toBeLessThan(0.2);
+
+    // After 1.2s of holding W, converges smoothly toward WALK_SPEED (~0.88)
+    for (let i = 2; i <= 75; i++) {
+      ctrl.step(0.016, t0 + 16 * i);
+    }
+    const vSteady = ctrl.getVelocities().vz;
+    expect(vSteady).toBeGreaterThan(0.8);
+
+    // Engaging full turn ('L') tapers forward speed below straight-line cruise
+    ctrl.handleKeyDown('L');
+    for (let i = 76; i <= 140; i++) {
+      ctrl.step(0.016, t0 + 16 * i);
+    }
+    const vTurning = Math.hypot(ctrl.getVelocities().vx, ctrl.getVelocities().vz);
+    expect(vTurning).toBeLessThan(vSteady * 0.8);
+
+    // Releasing all keys decays motion smoothly to rest and clears hasActiveMotion
+    ctrl.handleKeyUp('W');
+    ctrl.handleKeyUp('L');
+    for (let i = 141; i <= 260; i++) {
+      ctrl.step(0.016, t0 + 16 * i);
+    }
+    expect(Math.hypot(ctrl.getVelocities().vx, ctrl.getVelocities().vz)).toBeLessThan(0.01);
+    expect(Math.abs(ctrl.getVelocities().vyaw)).toBeLessThan(0.01);
   });
 });
 

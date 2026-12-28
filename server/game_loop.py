@@ -54,6 +54,86 @@ def _extract_horizontal_basis(
     return (tx, ty, tz), f_xz, r_xz
 
 
+def _extract_torso_polar(
+    origin: tuple[float, float, float],
+    f_xz: tuple[float, float],
+    r_xz: tuple[float, float],
+    pts_src: Sequence[Sequence[float]],
+    torso_half_y: float,
+    min_r: float,
+) -> list[tuple[float, float, float, float, float, float]]:
+    """Transform torso-band 3D obstacle points into camera-local polar coordinates.
+
+    Returns list of `(px, pz, r, ang_rad, v_f, v_r)` where:
+      - `v_f` is signed distance along horizontal forward `f_xz`
+      - `v_r` is signed distance along horizontal right `r_xz`
+      - `ang_rad = atan2(v_r, v_f)` in `[-pi, pi]` (+right, -left)
+    Excludes floor/ceiling (`|py - oy| > torso_half_y`) and near-field noise (`r < min_r`).
+    """
+    ox, oy, oz = origin
+    fx, fz = f_xz
+    rx, rz = r_xz
+    out: list[tuple[float, float, float, float, float, float]] = []
+    for p in pts_src:
+        try:
+            px, py, pz = float(p[0]), float(p[1]), float(p[2])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
+            continue
+        if abs(py - oy) > torso_half_y:
+            continue
+        dx, dz = px - ox, pz - oz
+        v_f = dx * fx + dz * fz
+        v_r = dx * rx + dz * rz
+        r = math.hypot(v_f, v_r)
+        if r < min_r:
+            continue
+        out.append((px, pz, r, math.atan2(v_r, v_f), v_f, v_r))
+    return out
+
+
+def _sector_free_space_depth(
+    polar_pts: list[tuple[float, float, float, float, float, float]],
+    ang_rad: float,
+    cone_half_rad: float,
+    corridor_half_w: float,
+) -> tuple[float, int]:
+    """Compute polar free-space visibility horizon `R_free(theta)` in front of reconstructed walls.
+
+    Because monocular/streaming depth (`LingBot-Map 2.0`) only reconstructs the *visible front
+    surface* of walls (leaving empty space behind them), spawning a beacon past `R_free(theta)`
+    would place it inside or behind a wall. Taking the robust 10th-percentile depth of torso-band
+    points inside the ray's angular cone (`|ang - theta| <= cone_half_rad`) or lateral safety
+    corridor (`|perp| <= corridor_half_w`) guarantees candidates with `d <= 0.68 * R_free(theta)`
+    lie strictly in open space in front of all observed walls.
+    """
+    if not polar_pts:
+        return 1e6, 0
+    ca, sa = math.cos(ang_rad), math.sin(ang_rad)
+    dists: list[float] = []
+    for _, _, r, pt_ang, v_f, v_r in polar_pts:
+        # Angular difference wrapped to [-pi, pi]
+        diff = pt_ang - ang_rad
+        if diff > math.pi:
+            diff -= 2.0 * math.pi
+        elif diff < -math.pi:
+            diff += 2.0 * math.pi
+        if abs(diff) <= cone_half_rad:
+            dists.append(r)
+            continue
+        proj = v_f * ca + v_r * sa
+        if proj > 0.0:
+            perp = abs(v_r * ca - v_f * sa)
+            if perp <= corridor_half_w:
+                dists.append(proj)
+    if not dists:
+        return 1e6, 0
+    dists.sort()
+    idx = int(0.10 * (len(dists) - 1))
+    return dists[idx], len(dists)
+
+
 def _candidate_obstacle_clearance(
     origin: tuple[float, float, float],
     cand: tuple[float, float, float],
@@ -78,7 +158,7 @@ def _candidate_obstacle_clearance(
         # Distance to open corridor segment from origin toward candidate
         rx, rz = px - ox, pz - oz
         proj = rx * ux + rz * uz
-        if 0.18 * seg_len <= proj <= 0.92 * seg_len:
+        if 0.15 * seg_len <= proj <= 0.95 * seg_len:
             perp = abs(rx * uz - rz * ux)
             if perp < min_ray:
                 min_ray = perp
@@ -222,6 +302,7 @@ class GameLoopManager:
         self._active_beacon_xyz: tuple[float, float, float] | None = None
         self._captured_beacons_xyz: list[tuple[float, float, float]] = []
         self._latest_points_xyz: list[tuple[float, float, float]] = []
+        self._beacon_occluded_streak: int = 0
         self._spatial_scale: float = 1.0
         self._explored_at_last_beacon: float = 0.0
         self._travel_since_beacon: float = 0.0
@@ -320,11 +401,18 @@ class GameLoopManager:
         r_xz: tuple[float, float],
         points_xyz: Sequence[Sequence[float]] | None = None,
     ) -> tuple[float, float, float]:
-        """Spawn the next 3D beacon in the camera's forward arc while avoiding torso-band obstacles."""
+        """Spawn the next 3D beacon in a narrow, open forward corridor strictly in front of walls.
+
+        Uses the polar free-space visibility horizon `R_free(theta)` over `theta in [-22, +22] deg`
+        (expanding to `[-40, +40] deg` only if the entire narrow cone faces a close wall) and
+        enforces `d_cand <= 0.68 * R_free(theta)` so beacons never spawn inside/behind reconstructed
+        walls or force awkward 90-degree lateral turns.
+        """
         s = self._spatial_scale
         cap_r, _ = self._beacon_radii_unlocked()
         clearance = self.cfg.beacon_obstacle_clearance * s
         ox, oy, oz = origin
+        self._beacon_occluded_streak = 0
 
         # Optional explicit per-level YAML offsets override dynamic forward-arc generation
         if self.artifacts_found < len(self.cfg.beacon_offsets):
@@ -341,54 +429,92 @@ class GameLoopManager:
         d_min = self.cfg.beacon_spawn_min_dist * s
         d_max = self.cfg.beacon_spawn_max_dist * s
         frac = self.artifacts_found / max(1, self.cfg.artifacts_total - 1)
-        d_primary = d_min + (d_max - d_min) * (0.25 + 0.65 * frac)
+        d_primary = d_min + (d_max - d_min) * (0.20 + 0.70 * frac)
+        d_floor = max(cap_r * 1.25, 0.16 * s)
 
-        # Deterministic, varied preferred headings per session & beacon index
+        # Gentle deterministic left/right heading preference inside comfortable central FOV
         digest = hashlib.sha256(f"{self.cfg.session_id}:{self.artifacts_found}".encode("utf-8")).digest()
         sign = 1.0 if (digest[0] % 2 == 0) else -1.0
-        base_deg_table = (18.0 * sign, -22.0 * sign, 10.0 * sign)
+        base_deg_table = (8.0 * sign, -12.0 * sign, 6.0 * sign)
         base_deg = base_deg_table[self.artifacts_found % len(base_deg_table)]
-        angle_deltas = (0.0, 14.0, -14.0, 26.0, -26.0, 38.0, -38.0, 48.0, -48.0)
 
-        # Extract torso-band 2D obstacle points (excluding floor & high ceiling)
+        # Transform torso-band obstacles into camera-local polar coordinates
         pts_src = points_xyz if points_xyz is not None else self._latest_points_xyz
-        torso_half_y = 0.28 * s
-        torso_xz: list[tuple[float, float]] = []
-        for p in pts_src:
-            try:
-                px, py, pz = float(p[0]), float(p[1]), float(p[2])
-            except (IndexError, TypeError, ValueError):
-                continue
-            if abs(py - oy) <= torso_half_y and math.isfinite(px) and math.isfinite(pz):
-                torso_xz.append((px, pz))
+        polar_pts = _extract_torso_polar(
+            origin,
+            f_xz,
+            r_xz,
+            pts_src,
+            torso_half_y=0.30 * s,
+            min_r=0.05 * s,
+        )
+        torso_xz = [(px, pz) for px, pz, _, _, _, _ in polar_pts]
+        cone_half_rad = math.radians(9.0)
+        corridor_half_w = max(0.06 * s, 0.75 * clearance)
 
-        best_cand: tuple[float, float, float] | None = None
-        best_score = -1e9
-        for dist_mult in (1.0, 0.80):
-            dist = max(cap_r * 1.25, d_primary * dist_mult)
-            for delta_deg in angle_deltas:
-                ang_deg = max(-52.0, min(52.0, base_deg + delta_deg))
+        def _search_arc(angles_deg: Sequence[float]) -> tuple[tuple[float, float, float] | None, float]:
+            best_valid: tuple[float, float, float] | None = None
+            best_valid_score = -1e9
+            for ang_deg in angles_deg:
                 rad = math.radians(ang_deg)
+                r_free, _ = _sector_free_space_depth(polar_pts, rad, cone_half_rad, corridor_half_w)
+                # Hard wall-front guarantee: never place beyond 68% of nearest observed wall surface
+                d_wall_cap = 0.68 * r_free
+                dist = min(d_primary, d_wall_cap)
+                if dist < d_floor:
+                    continue
+
                 ca, sa = math.cos(rad), math.sin(rad)
                 dir_x = ca * f_xz[0] + sa * r_xz[0]
                 dir_z = ca * f_xz[1] + sa * r_xz[1]
                 cand = (ox + dist * dir_x, oy, oz + dist * dir_z)
 
-                # Avoid respawning on top of a previously captured beacon
                 too_close_prev = any(
                     math.dist(cand, prev) < cap_r * 1.35 for prev in self._captured_beacons_xyz
                 )
+                if too_close_prev:
+                    continue
+
                 pt_clear, ray_clear = _candidate_obstacle_clearance(origin, cand, torso_xz)
-                if not too_close_prev and pt_clear >= clearance and ray_clear >= 0.75 * clearance:
-                    self._active_beacon_xyz = cand
-                    return cand
+                if pt_clear < clearance or ray_clear < 0.70 * clearance:
+                    continue
 
-                score = min(pt_clear, ray_clear * 1.25) - (10.0 * s if too_close_prev else 0.0)
-                if score > best_score:
-                    best_score = score
-                    best_cand = cand
+                # Prefer widest open corridor, full comfortable distance, and gentle alignment to base_deg
+                open_term = min(r_free, 1.8 * d_primary)
+                clear_term = min(pt_clear, 2.5 * clearance)
+                ang_penalty = 0.004 * s * abs(ang_deg - base_deg)
+                score = 1.6 * open_term + 1.2 * clear_term + 0.9 * dist - ang_penalty
+                if score > best_valid_score:
+                    best_valid_score = score
+                    best_valid = cand
+            return best_valid, best_valid_score
 
-        chosen = best_cand if best_cand is not None else (ox + d_primary * f_xz[0], oy, oz + d_primary * f_xz[1])
+        # 1) Narrow forward arc [-22, +22] deg (4-deg grid) — no awkward lateral 90-deg turns
+        narrow_angles = tuple(float(a) for a in range(-22, 23, 4))
+        chosen, _ = _search_arc(narrow_angles)
+
+        # 2) Only if the entire narrow front cone is blocked by a close wall, search [-40, +40] deg
+        if chosen is None:
+            wider_angles = tuple(float(a) for a in range(-40, 41, 4) if abs(a) > 22)
+            chosen, _ = _search_arc(wider_angles)
+
+        # 3) Last-resort fallback: pick most open direction strictly in front of any observed wall
+        if chosen is None:
+            best_fb: tuple[float, float, float] | None = None
+            best_fb_score = -1e9
+            for ang_deg in range(-36, 37, 6):
+                rad = math.radians(float(ang_deg))
+                r_free, _ = _sector_free_space_depth(polar_pts, rad, cone_half_rad, corridor_half_w * 0.8)
+                dist = max(cap_r * 1.05, min(d_primary, 0.68 * r_free))
+                ca, sa = math.cos(rad), math.sin(rad)
+                cand = (ox + dist * (ca * f_xz[0] + sa * r_xz[0]), oy, oz + dist * (ca * f_xz[1] + sa * r_xz[1]))
+                pt_clear, _ = _candidate_obstacle_clearance(origin, cand, torso_xz)
+                score = min(r_free, 1.5 * d_primary) + pt_clear - 0.005 * s * abs(ang_deg - base_deg)
+                if score > best_fb_score:
+                    best_fb_score = score
+                    best_fb = cand
+            chosen = best_fb if best_fb is not None else (ox + d_primary * f_xz[0], oy, oz + d_primary * f_xz[1])
+
         self._active_beacon_xyz = chosen
         return chosen
 
@@ -462,8 +588,8 @@ class GameLoopManager:
 
             if points_xyz is not None:
                 cached: list[tuple[float, float, float]] = []
-                # Subsample at most 512 points for fast O(N) obstacle clearance checks
-                step_pts = max(1, len(points_xyz) // 512)
+                # Retain up to 2048 points for dense polar free-space wall detection
+                step_pts = max(1, len(points_xyz) // 2048)
                 for p in points_xyz[::step_pts]:
                     try:
                         px, py, pz = float(p[0]), float(p[1]), float(p[2])
@@ -508,11 +634,53 @@ class GameLoopManager:
                         self.status == "playing"
                         and not self.free_roam
                         and self.cfg.enable_spatial_beacons
-                        and self._active_beacon_xyz is None
                         and self.artifacts_found < self.cfg.artifacts_total
                     ):
-                        self._spawn_next_beacon_unlocked(cur, f_xz, r_xz, self._latest_points_xyz)
-                        changed = True
+                        if self._active_beacon_xyz is None:
+                            self._spawn_next_beacon_unlocked(cur, f_xz, r_xz, self._latest_points_xyz)
+                            changed = True
+                        elif self.artifacts_found >= len(self.cfg.beacon_offsets):
+                            # Anti-wall-drift & unreachable recovery guard for dynamic LingBot-Map beacons
+                            cap_r, _ = self._beacon_radii_unlocked()
+                            d_max_scaled = self.cfg.beacon_spawn_max_dist * self._spatial_scale
+                            bx, by, bz = self._active_beacon_xyz
+                            b_dist = math.dist(cur, (bx, by, bz))
+                            dx, dz = bx - cur[0], bz - cur[2]
+                            v_f = dx * f_xz[0] + dz * f_xz[1]
+                            v_r = dx * r_xz[0] + dz * r_xz[1]
+                            b_ang = math.atan2(v_r, v_f) if (abs(v_r) + abs(v_f)) > 1e-6 else 0.0
+
+                            reanchor = b_dist > 2.4 * d_max_scaled
+                            if not reanchor and b_dist > cap_r * 1.15 and len(self._latest_points_xyz) >= 12:
+                                if abs(b_ang) <= math.radians(40.0):
+                                    polar_pts = _extract_torso_polar(
+                                        cur,
+                                        f_xz,
+                                        r_xz,
+                                        self._latest_points_xyz,
+                                        torso_half_y=0.30 * self._spatial_scale,
+                                        min_r=0.05 * self._spatial_scale,
+                                    )
+                                    r_free, cnt = _sector_free_space_depth(
+                                        polar_pts,
+                                        b_ang,
+                                        cone_half_rad=math.radians(8.0),
+                                        corridor_half_w=0.06 * self._spatial_scale,
+                                    )
+                                    if cnt >= 3 and r_free < 0.78 * b_dist:
+                                        self._beacon_occluded_streak += 1
+                                    else:
+                                        self._beacon_occluded_streak = 0
+                                    if self._beacon_occluded_streak >= 2:
+                                        reanchor = True
+                                else:
+                                    self._beacon_occluded_streak = 0
+                            else:
+                                self._beacon_occluded_streak = 0
+
+                            if reanchor:
+                                self._spawn_next_beacon_unlocked(cur, f_xz, r_xz, self._latest_points_xyz)
+                                changed = True
 
             if self.status == "playing" and not self.free_roam:
                 if self._time_remaining_unlocked(t) <= 0.0:

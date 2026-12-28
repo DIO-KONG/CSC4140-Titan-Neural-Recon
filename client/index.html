@@ -175,7 +175,7 @@
             <button id="btn-cockpit" type="button">Cockpit [F]: ON</button>
             <button id="btn-levels" type="button">Sectors [G]</button>
             <button id="btn-scan" type="button">Sonar [SPACE]</button>
-            <button id="btn-reset" type="button">Reset [R]</button>
+            <button id="btn-reset" type="button" title="Reset & open sector select [R] (Shift+R instant hot reset)">Reset / Sectors [R]</button>
           </div>
           <div class="hud-ws-bar">
             <input id="ws-url-input" type="text" spellcheck="false" />
@@ -212,7 +212,7 @@
       </div>
 
       <!-- Subtle bottom-right pointer lock hint -->
-      <div id="hud-lock-hint">CLICK LOCK · WASD · SPACE SONAR · T TITAN · L LIGHT · V CAS · G SECTORS · H SYS</div>
+      <div id="hud-lock-hint">CLICK LOCK · WASD · SPACE SONAR · R RESET/SECTORS · T TITAN · L LIGHT · V CAS · H SYS</div>
 
       <!-- Mission / Level Select Deployment Overlay (Titanfall 2 Tactical Terminal) -->
       <div id="mission-modal" class="modal-backdrop hidden">
@@ -232,7 +232,7 @@
             </div>
             <div class="brief-item">
               <span class="brief-step">03 // PILOT</span>
-              <span><code>WASD</code> / <code>Q·E</code> + Mouse · dodge red hull impacts · <code>[R]</code> hot reset</span>
+              <span><code>WASD</code> / <code>Q·E</code> + Mouse · dodge red hull impacts · <code>[R]</code> sectors &amp; reset</span>
             </div>
           </div>
 

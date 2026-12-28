@@ -388,3 +388,64 @@ def test_beacon_spatial_scale_adapts_mock_vs_g4_and_bearing_sign() -> None:
     assert snap_l["beacon_bearing_rad"] == pytest.approx(-0.7854, abs=1e-2)
 
 
+def test_polar_horizon_prevents_behind_wall_spawn_narrow_arc_and_reanchors_on_wall_drift() -> None:
+    """Verify beacons never spawn behind a front-surface wall, stay in narrow forward arc, and re-anchor if occluded."""
+    clk = FakeClock(400.0)
+    cfg = GameLoopConfig(
+        session_id="tf2_02_kodai_reactor_bay",
+        beacon_spawn_min_dist=0.22,
+        beacon_spawn_max_dist=0.36,
+        beacon_capture_radius=0.14,
+        beacon_obstacle_clearance=0.08,
+    )
+    gl = GameLoopManager(cfg, clock=clk)
+
+    # 1) Single-surface thin wall across the entire forward field at z = 0.29 (empty space behind at z > 0.29)
+    #    Old Euclidean clearance could punch behind the wall; polar R_free(theta) MUST cap depth <= 0.68 * 0.29!
+    thin_wall = [[x * 0.03, 0.0, 0.29] for x in range(-12, 13)]
+    st_wall, _ = gl.on_map_update(
+        explored_ratio=0.06,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        points_xyz=thin_wall,
+        spatial_scale=1.0,
+    )
+    b_wall = st_wall["active_beacon_xyz"]
+    assert b_wall is not None
+    assert b_wall[2] <= 0.22  # Strictly in front of the z=0.29 wall surface!
+    assert abs(st_wall["beacon_bearing_rad"]) <= 0.45  # Narrow forward arc (<= ~26 deg, never 90 deg)
+
+    # 2) Anti-wall-drift guard: spawn a beacon in open space at z ~ 0.25, then inject a new wall at z = 0.16
+    #    in front of it across 2 map_update frames -> beacon must automatically re-anchor safely!
+    gl2 = GameLoopManager(cfg, clock=clk)
+    st_open, _ = gl2.on_map_update(
+        explored_ratio=0.06,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        points_xyz=[],
+        spatial_scale=1.0,
+    )
+    orig_b = st_open["active_beacon_xyz"]
+    assert orig_b is not None and orig_b[2] >= 0.20
+    # Place a newly reconstructed wall strictly between player and orig_b on the right/center, leaving left open
+    bx, _, bz = orig_b
+    new_wall = [[bx + dx * 0.02, 0.0, bz * 0.55] for dx in range(-6, 7)]
+    gl2.on_map_update(
+        explored_ratio=0.07,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        points_xyz=new_wall,
+        spatial_scale=1.0,
+    )
+    st_reanchor, changed = gl2.on_map_update(
+        explored_ratio=0.08,
+        collision_risk=0.0,
+        pose_map_c2w=_pose_at(0.0, 0.0, 0.0),
+        points_xyz=new_wall,
+        spatial_scale=1.0,
+    )
+    assert changed is True
+    assert st_reanchor["active_beacon_xyz"] != orig_b
+
+
+

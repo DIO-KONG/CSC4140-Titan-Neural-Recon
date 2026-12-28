@@ -17,11 +17,16 @@ Coordinate-Frame & Mathematical Conventions
    - On the very first latent of a fresh rollout (chunk_id == 0, slot 0), the anchor frame MUST
      receive the identity transform T_rel[0] = I_4.
 
-3. Drift Mitigation & Bounded Step Magnitude:
-   - Angular velocity is clamped to <= 45 deg/s (11.25 deg per 0.25 s latent) to stay inside the
-     model's training distribution and avoid catastrophic spatial drift on fast turns.
-   - Translation step norm per latent is bounded to <= 1.0 (walk = 0.5, sprint = 1.0) without
-     per-chunk max normalization, preserving speed distinction between walking and sprinting.
+3. Drift Mitigation, C^1 Twist Smoothing & Bounded Step Magnitude:
+   - Angular velocity is clamped to <= 24 deg/s (6.0 deg per 0.25 s latent) and translation to
+     walk = 0.22 / sprint = 0.35 (ceiling 0.40 per latent) to stay well inside LingBot-World 2.0's
+     local_attn_size=18 overlap envelope and prevent KV-cache sink_size=6 initial-frame snap-back.
+   - Simultaneous high-rate turning tapers translation by up to 35% (coupled motion budget).
+   - In multi-pose `se3_pose` mode (`len >= 2`), translation velocity is extracted from consecutive
+     client-extrapolated poses `inv(T[k-1]) @ T[k]` rather than chasing stale absolute positions
+     across 1-1.5 s network/chunk RTT, completely eliminating latency catch-up sprint bursts.
+   - Per-latent relative translation and so(3) rotation vectors pass through a first-order EMA
+     smoother (`smoothing_alpha`) so consecutive latents remain C^1 smooth under network jitter.
 """
 from __future__ import annotations
 
@@ -35,9 +40,12 @@ import numpy as np
 FPS = 16.0
 TEMPORAL_STRIDE = 4
 SLOT_SECONDS = TEMPORAL_STRIDE / FPS  # 0.25 s per latent
-MAX_ROT_DEG_PER_S = 45.0
-WALK_SPEED = 0.5
-SPRINT_SPEED = 1.0
+MAX_ROT_DEG_PER_S = 24.0
+WALK_SPEED = 0.22
+SPRINT_SPEED = 0.35
+DEFAULT_MAX_TRANSLATION_STEP = 0.40
+DEFAULT_SMOOTHING_ALPHA = 0.65
+DEFAULT_TURN_TRANSLATION_DAMPING = 0.35
 
 # Map both short protocol key names ("W", "SHIFT", "LEFT") and browser KeyboardEvent.code
 # ("KeyW", "ShiftLeft", "ArrowLeft") into canonical action axes.
@@ -137,13 +145,13 @@ def sanitize_se3(T: np.ndarray) -> np.ndarray:
     return out
 
 
-def _clamp_rotation_so3(R: np.ndarray, max_rad: float) -> np.ndarray:
-    """Clamp an SO(3) rotation matrix angle around its axis to <= `max_rad`."""
+def _so3_log(R: np.ndarray) -> np.ndarray:
+    """Logarithm map SO(3) -> so(3) rotation vector (axis * angle_rad)."""
     R_clean = project_to_so3(R)
     cos_theta = float(np.clip((np.trace(R_clean) - 1.0) * 0.5, -1.0, 1.0))
     theta = math.acos(cos_theta)
-    if theta <= max_rad or theta < 1e-7:
-        return R_clean
+    if theta < 1e-7:
+        return np.zeros(3, dtype=np.float64)
     sin_theta = math.sin(theta)
     if abs(sin_theta) >= 1e-5:
         w = np.array(
@@ -161,8 +169,26 @@ def _clamp_rotation_so3(R: np.ndarray, max_rad: float) -> np.ndarray:
         col[k] += 1.0
         w = col
     w /= max(1e-12, float(np.linalg.norm(w)))
+    return w * theta
+
+
+def _so3_exp(rotvec: np.ndarray) -> np.ndarray:
+    """Exponential map so(3) -> SO(3) via Rodrigues' formula."""
+    theta = float(np.linalg.norm(rotvec))
+    if theta < 1e-8:
+        return np.eye(3, dtype=np.float64)
+    w = rotvec / theta
     K = np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]], dtype=np.float64)
-    return np.eye(3, dtype=np.float64) + math.sin(max_rad) * K + (1.0 - math.cos(max_rad)) * (K @ K)
+    return np.eye(3, dtype=np.float64) + math.sin(theta) * K + (1.0 - math.cos(theta)) * (K @ K)
+
+
+def _clamp_rotation_so3(R: np.ndarray, max_rad: float) -> np.ndarray:
+    """Clamp an SO(3) rotation matrix angle around its axis to <= `max_rad`."""
+    rotvec = _so3_log(R)
+    theta = float(np.linalg.norm(rotvec))
+    if theta <= max_rad or theta < 1e-7:
+        return project_to_so3(R)
+    return _so3_exp(rotvec * (max_rad / theta))
 
 
 def _clamp_vec3(v: np.ndarray, max_norm: float = 1.0) -> np.ndarray:
@@ -188,7 +214,9 @@ class StreamingControl:
 
     fps: float = FPS
     max_rot_deg_per_s: float = MAX_ROT_DEG_PER_S
-    max_translation_step: float = 1.0
+    max_translation_step: float = DEFAULT_MAX_TRANSLATION_STEP
+    smoothing_alpha: float = DEFAULT_SMOOTHING_ALPHA
+    turn_translation_damping: float = DEFAULT_TURN_TRANSLATION_DAMPING
     slots: int = 4
     reset_exc_cls: type[Exception] = ControlRolloutReset
 
@@ -199,6 +227,8 @@ class StreamingControl:
     _mouse_pitch_deg: float = field(default=0.0, init=False)
     _pending_se3_c2w: list[np.ndarray] | None = field(default=None, init=False)
     _current_c2w: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64), init=False)
+    _smooth_trans: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
+    _smooth_rotvec: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
     _pending_switch: PendingRolloutSwitch | None = field(default=None, init=False)
     _last_event_id: int = field(default=0, init=False)
     _intrinsics: tuple[float, float, float, float] = field(default=(0.85, 1.47, 0.5, 0.5), init=False)
@@ -307,6 +337,8 @@ class StreamingControl:
             self._pending_se3_c2w = None
             self._mouse_yaw_deg = 0.0
             self._mouse_pitch_deg = 0.0
+            self._smooth_trans[:] = 0.0
+            self._smooth_rotvec[:] = 0.0
             self._intro_remaining = 0
             self._chunk_pose_meta.clear()
 
@@ -384,23 +416,73 @@ class StreamingControl:
                     framewise[i] = delta
                     latent_c2ws.append(self._current_c2w.astype(np.float32).tolist())
                     self._intro_remaining -= 1
+                self._smooth_trans[:] = 0.0
+                self._smooth_rotvec[:] = 0.0
                 player_start = start_idx + intro_slots_here
             else:
                 player_start = start_idx
 
             if player_start < n_latents:
+                max_step_rad = math.radians(self.max_rot_deg_per_s * (TEMPORAL_STRIDE / self.fps))
+                alpha = float(np.clip(self.smoothing_alpha, 0.05, 1.0))
+                damp = float(np.clip(self.turn_translation_damping, 0.0, 0.8))
+
+                def _apply_smoothed_step(raw_trans: np.ndarray, raw_rotvec: np.ndarray) -> np.ndarray:
+                    # 1. Bound raw angular step and compute coupled turn-translation envelope
+                    rot_norm = float(np.linalg.norm(raw_rotvec))
+                    if rot_norm > max_step_rad and rot_norm > 1e-12:
+                        raw_rotvec = raw_rotvec * (max_step_rad / rot_norm)
+                        rot_norm = max_step_rad
+                    rot_frac = min(1.0, rot_norm / max(max_step_rad, 1e-6))
+                    eff_max_trans = self.max_translation_step * (1.0 - damp * rot_frac)
+                    raw_trans = _clamp_vec3(raw_trans, eff_max_trans)
+
+                    # 2. First-order EMA smoothing on translation & so(3) Lie-algebra rotation
+                    self._smooth_trans = alpha * raw_trans + (1.0 - alpha) * self._smooth_trans
+                    self._smooth_rotvec = alpha * raw_rotvec + (1.0 - alpha) * self._smooth_rotvec
+                    if float(np.linalg.norm(self._smooth_trans)) < 1e-5:
+                        self._smooth_trans[:] = 0.0
+                    if float(np.linalg.norm(self._smooth_rotvec)) < 1e-5:
+                        self._smooth_rotvec[:] = 0.0
+
+                    # 3. Final hard safety clamp on smoothed twist
+                    sm_rot_norm = float(np.linalg.norm(self._smooth_rotvec))
+                    if sm_rot_norm > max_step_rad and sm_rot_norm > 1e-12:
+                        self._smooth_rotvec *= max_step_rad / sm_rot_norm
+                        sm_rot_norm = max_step_rad
+                    sm_rot_frac = min(1.0, sm_rot_norm / max(max_step_rad, 1e-6))
+                    sm_max_trans = self.max_translation_step * (1.0 - damp * sm_rot_frac)
+                    self._smooth_trans = _clamp_vec3(self._smooth_trans, sm_max_trans)
+
+                    delta = np.eye(4, dtype=np.float64)
+                    delta[:3, :3] = _so3_exp(self._smooth_rotvec)
+                    delta[:3, 3] = self._smooth_trans
+                    return delta
+
                 if se3_targets is not None:
-                    # Resample client-supplied c2w poses to n_latents and compute relative transforms:
-                    #   T_rel[i] = (T_prev)^{-1} @ T_target[i]
-                    max_step_rad = math.radians(self.max_rot_deg_per_s * (TEMPORAL_STRIDE / self.fps))
+                    n_tgt = len(se3_targets)
                     for i in range(player_start, n_latents):
-                        src_idx = min(len(se3_targets) - 1, int(i * len(se3_targets) / max(1, n_latents)))
+                        src_idx = min(n_tgt - 1, int(i * n_tgt / max(1, n_latents)))
                         target = se3_targets[src_idx]
-                        rel = np.linalg.inv(self._current_c2w) @ target
-                        rel[:3, :3] = _clamp_rotation_so3(rel[:3, :3], max_step_rad)
-                        rel[:3, 3] = _clamp_vec3(rel[:3, 3], self.max_translation_step)
-                        self._current_c2w = sanitize_se3(self._current_c2w @ rel)
-                        framewise[i] = rel
+                        if n_tgt >= 2:
+                            # Latency-immune velocity extraction: consecutive client poses encode
+                            # the smoothed per-latent translation step without chasing 1.5s-stale
+                            # absolute world coordinates.
+                            step_hi = max(1, src_idx)
+                            step_lo = step_hi - 1
+                            vel_rel = np.linalg.inv(se3_targets[step_lo]) @ se3_targets[step_hi]
+                            raw_trans = vel_rel[:3, 3]
+                            # Orientation still converges smoothly to the player's aimed heading
+                            rot_err = self._current_c2w[:3, :3].T @ target[:3, :3]
+                            raw_rotvec = _so3_log(rot_err)
+                        else:
+                            rel = np.linalg.inv(self._current_c2w) @ target
+                            raw_trans = rel[:3, 3]
+                            raw_rotvec = _so3_log(rel[:3, :3])
+
+                        delta = _apply_smoothed_step(raw_trans, raw_rotvec)
+                        self._current_c2w = sanitize_se3(self._current_c2w @ delta)
+                        framewise[i] = delta
                         latent_c2ws.append(self._current_c2w.astype(np.float32).tolist())
                 else:
                     active_slots = max(1, n_latents - player_start)
@@ -410,7 +492,8 @@ class StreamingControl:
                         slot_keys = (
                             per_slot[min(len(per_slot) - 1, i)] if per_slot is not None else held
                         )
-                        delta = self._delta_from_keys(slot_keys, yaw_per_slot, pitch_per_slot)
+                        raw_delta = self._delta_from_keys(slot_keys, yaw_per_slot, pitch_per_slot)
+                        delta = _apply_smoothed_step(raw_delta[:3, 3], _so3_log(raw_delta[:3, :3]))
                         self._current_c2w = sanitize_se3(self._current_c2w @ delta)
                         framewise[i] = delta
                         latent_c2ws.append(self._current_c2w.astype(np.float32).tolist())

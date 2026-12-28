@@ -24,22 +24,22 @@ def test_normalize_key_aliases() -> None:
 
 
 def test_chunk0_slot0_anchor_is_identity_and_walk_vs_sprint() -> None:
-    ctrl = StreamingControl()
+    ctrl = StreamingControl(smoothing_alpha=1.0)
     ctrl.update_actions(["W"])
     rel_walk = ctrl.sample_relative_poses(chunk_id=0, n_latents=4)
     assert rel_walk.shape == (4, 4, 4)
     assert rel_walk.dtype == np.float32
     assert np.allclose(rel_walk[0], np.eye(4), atol=1e-6)
-    # Walk speed = 0.5 along +Z (OpenCV forward)
-    assert np.allclose(rel_walk[1, :3, 3], [0.0, 0.0, 0.5], atol=1e-5)
+    # Walk speed = 0.22 along +Z (OpenCV forward)
+    assert np.allclose(rel_walk[1, :3, 3], [0.0, 0.0, 0.22], atol=1e-5)
 
     ctrl.update_actions(["W", "SHIFT"])
     rel_sprint = ctrl.sample_relative_poses(chunk_id=1, n_latents=4)
-    assert np.allclose(rel_sprint[0, :3, 3], [0.0, 0.0, 1.0], atol=1e-5)
+    assert np.allclose(rel_sprint[0, :3, 3], [0.0, 0.0, 0.35], atol=1e-5)
 
 
 def test_se3_pose_mode_relative_conversion_and_clamping() -> None:
-    ctrl = StreamingControl(max_translation_step=1.0)
+    ctrl = StreamingControl(max_translation_step=1.0, smoothing_alpha=1.0)
     # Build 4 target c2w poses moving +0.5 along +Z per latent (chunk 1 starts after identity)
     _ = ctrl.sample_relative_poses(chunk_id=0, n_latents=4)
     targets = []
@@ -56,12 +56,51 @@ def test_se3_pose_mode_relative_conversion_and_clamping() -> None:
         assert np.isclose(np.linalg.det(R), 1.0, atol=1e-5)
         assert np.allclose(rel[k, :3, 3], [0.0, 0.0, 0.5], atol=1e-5)
 
-    # Excessive jump (> 1.0) must be clamped to max_translation_step = 1.0
+    # Identical stale far-away targets [huge, huge, huge, huge] encode zero velocity -> zero surge!
     huge = np.eye(4, dtype=np.float64)
     huge[2, 3] = 100.0
     ctrl.update_se3_poses([huge, huge, huge, huge])
     rel_clamped = ctrl.sample_relative_poses(chunk_id=2, n_latents=4)
-    assert np.linalg.norm(rel_clamped[0, :3, 3]) <= 1.0 + 1e-5
+    assert np.linalg.norm(rel_clamped[0, :3, 3]) <= 1e-5
+
+    # Single-pose target jump (> 1.0) must still be clamped to max_translation_step = 1.0
+    ctrl.update_se3_poses([huge])
+    rel_single = ctrl.sample_relative_poses(chunk_id=3, n_latents=4)
+    assert np.linalg.norm(rel_single[0, :3, 3]) <= 1.0 + 1e-5
+
+
+def test_se3_pose_latency_immune_c1_smoothing_and_coupled_turn_damping() -> None:
+    """Verify 1.5s latency backlog cannot trigger catch-up sprints, motion is C^1 smooth, and turns taper translation."""
+    ctrl = StreamingControl()
+    _ = ctrl.sample_relative_poses(chunk_id=0, n_latents=4)
+
+    # Client pose is 10.0 units ahead of server due to RTT, moving gently at 0.20/latent
+    targets = []
+    for k in range(1, 5):
+        T = np.eye(4, dtype=np.float64)
+        T[2, 3] = 10.0 + 0.20 * k
+        targets.append(T)
+    ctrl.update_se3_poses(targets)
+    rel_walk = ctrl.sample_relative_poses(chunk_id=1, n_latents=4)
+    zs = [float(rel_walk[k, 2, 3]) for k in range(4)]
+    # Monotonic C^1 ramp-in toward 0.20, NEVER catching up at max_translation_step (0.40)
+    assert 0.10 < zs[0] < zs[1] < zs[2] < zs[3] <= 0.20 + 1e-5
+
+    # Client stops at z = 10.8 -> identical targets -> server coasts smoothly toward 0 (zero surge!)
+    stop_T = np.eye(4, dtype=np.float64)
+    stop_T[2, 3] = 10.8
+    ctrl.update_se3_poses([stop_T, stop_T, stop_T, stop_T])
+    rel_stop = ctrl.sample_relative_poses(chunk_id=2, n_latents=4)
+    z_stops = [float(rel_stop[k, 2, 3]) for k in range(4)]
+    assert z_stops[0] > z_stops[1] > z_stops[2] > z_stops[3] >= 0.0
+    assert z_stops[3] < 0.01
+
+    # Coupled turn-translation damping: simultaneous sprint + max yaw tapers translation below full ceiling
+    ctrl2 = StreamingControl(smoothing_alpha=1.0)
+    ctrl2.update_actions(["W", "SHIFT", "L"])
+    rel_turn = ctrl2.sample_relative_poses(chunk_id=1, n_latents=4)
+    step_norm = float(np.linalg.norm(rel_turn[0, :3, 3]))
+    assert step_norm <= 0.40 * (1.0 - 0.35) + 1e-4
 
 
 def test_yaw_rate_clamping_and_so3_projection() -> None:
@@ -115,20 +154,22 @@ def test_intro_sweep_preset_sequence_and_clean_handoff() -> None:
     assert np.allclose(rel1[0, :3, :3], np.eye(3), atol=1e-6)
     assert np.allclose(rel1[0, :3, 3], [0.35, 0.0, 0.15], atol=1e-5)
     for k in (1, 2, 3):
-        # Zero snap-jerk from stale intro mouse delta; pure backward walk [0, 0, -0.5]
+        # Zero snap-jerk from stale intro mouse delta; smooth backward walk toward [0, 0, -0.22]
         assert np.allclose(rel1[k, :3, :3], np.eye(3), atol=1e-6)
-        assert np.allclose(rel1[k, :3, 3], [0.0, 0.0, -0.5], atol=1e-5)
+        assert -0.22 - 1e-5 <= rel1[k, 2, 3] < -0.10
+    # Smooth C^1 monotonic acceleration after intro handoff
+    assert rel1[1, 2, 3] > rel1[2, 2, 3] > rel1[3, 2, 3]
 
 
 def test_se3_pose_rotation_clamping_nan_rejection_and_dynamic_prompt_continuity() -> None:
-    ctrl = StreamingControl(max_rot_deg_per_s=45.0)
-    # Chunk 0 moves camera to z = +0.5
+    ctrl = StreamingControl(max_rot_deg_per_s=24.0)
+    # Chunk 0 moves camera forward along +Z
     ctrl.update_actions(["W"])
     _ = ctrl.sample_relative_poses(chunk_id=0, n_latents=4)
     pose_after_c0 = np.asarray(ctrl.get_current_pose_c2w(), dtype=np.float64)
-    assert pose_after_c0[2, 3] > 1.0
+    assert pose_after_c0[2, 3] > 0.4
 
-    # Inject a huge 90-degree yaw target via se3_pose; per-latent rotation must be clamped <= 11.25 deg
+    # Inject a huge 90-degree yaw target via se3_pose; per-latent rotation must be clamped <= 6.0 deg
     rad90 = math.pi / 2.0
     huge_rot = np.eye(4, dtype=np.float64)
     huge_rot[:3, :3] = np.array(
@@ -140,7 +181,7 @@ def test_se3_pose_rotation_clamping_nan_rejection_and_dynamic_prompt_continuity(
     for k in range(4):
         R = rel_c1[k, :3, :3]
         angle_deg = math.degrees(math.acos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
-        assert angle_deg <= 11.25 + 1e-2
+        assert angle_deg <= 6.0 + 1e-2
 
     latent_c2ws, ack_eid = ctrl.get_chunk_pose_meta(1)
     assert ack_eid == 7

@@ -20,10 +20,16 @@ import type { ControlMode } from '../protocol.ts';
  *    Three.js uses (+X right, +Y up, -Z forward), related by B = diag(1, -1, -1, 1):
  *      T_gl = B * T_cv * B^{-1}  (where B^{-1} = B, det(B_3) = +1).
  *
- * 3. Server Kinematics Parity:
- *    - Angular speed bounded to <= MAX_ROT_RAD_PER_S (45 deg/s = pi/4 rad/s).
- *    - Translation speed: WALK_SPEED = 2.0/s (0.5 per 0.25s latent), SPRINT_SPEED = 4.0/s.
- *    - Extrapolates 4 future latents at dt_k = (k + 1) * 0.25 s (k = 0..3).
+ * 3. Server Kinematics Parity & C^1 Titan Inertia Smoothing:
+ *    - Angular speed bounded to <= MAX_ROT_RAD_PER_S (24 deg/s = 6.0 deg per 0.25 s latent).
+ *    - Translation speed: WALK_SPEED = 0.88/s (0.22 per 0.25 s latent),
+ *      SPRINT_SPEED = 1.40/s (0.35 per 0.25 s latent), matching `server/control.py`.
+ *    - Asymmetric first-order exponential velocity/angular-velocity smoothing
+ *      (attack tau > release tau) eliminates abrupt square-wave impulses that destabilize
+ *      LingBot-World's local_attn_size=18 KV-cache while still settling crisply on key release.
+ *    - Coupled turn-translation attenuation reduces translation up to 35% during peak turns.
+ *    - Extrapolates 4 future latents at dt_k = (k + 1) * 0.25 s (k = 0..3) using the smoothed
+ *      linear & angular velocities so `server/control.py` extracts latency-immune relative steps.
  *
  * 4. Homography Residual Rotation:
  *    Given acknowledged frame pose R_ack and current player orientation R_local:
@@ -31,21 +37,27 @@ import type { ControlMode } from '../protocol.ts';
  *    transforms a local camera ray d_local into the acknowledged frame's camera ray d_ack.
  *
  * 5. Mouse Residual Backlog:
- *    Raw mouse delta is converted to radians and queued, but the server enforces <= 45 deg/s.
- *    To avoid "release drift" (pendingMouseYawRad continuing to turn the camera long after the
- *    mouse stops), unconsumed backlog is capped and exponentially decayed each frame instead of
- *    being linearly drained at 45 deg/s.
+ *    Raw mouse delta is converted to radians and bounded to <= MAX_PENDING_MOUSE_RAD (~8 deg),
+ *    then rapidly decayed and passed through the angular-velocity damper so quick hand flicks
+ *    neither spike LingBot-World nor leave lingering post-release drift.
  */
 
-export const MAX_ROT_RAD_PER_S = Math.PI / 4; // 45 deg/s matching server/control.py
-export const WALK_SPEED = 2.0; // 0.5 per 0.25s latent
-export const SPRINT_SPEED = 4.0; // 1.0 per 0.25s latent
+export const MAX_ROT_RAD_PER_S = THREE.MathUtils.degToRad(24); // 24 deg/s matching server/control.py
+export const WALK_SPEED = 0.88; // 0.22 per 0.25 s latent
+export const SPRINT_SPEED = 1.4; // 0.35 per 0.25 s latent
 export const CALIBRATION_MS = 1000;
-export const MOUSE_SENS_RAD_PER_PX = 0.0018;
+export const MOUSE_SENS_RAD_PER_PX = 0.001;
 
-// Residual mouse backlog cap (~12.6 deg) and decay time constant for post-release settling.
-export const MAX_PENDING_MOUSE_RAD = 0.22;
-const MOUSE_RESIDUAL_TAU_SEC = 0.055;
+// Residual mouse backlog cap (~8 deg) and fast post-release decay time constant.
+export const MAX_PENDING_MOUSE_RAD = 0.14;
+const MOUSE_RESIDUAL_TAU_SEC = 0.045;
+
+// Asymmetric attack/release smoothing time constants (heavy Titan inertia on ramp-up, crisp settle on release)
+const MOVE_ATTACK_TAU_SEC = 0.26;
+const MOVE_RELEASE_TAU_SEC = 0.16;
+const ROT_ATTACK_TAU_SEC = 0.16;
+const ROT_RELEASE_TAU_SEC = 0.075;
+const TURN_TRANSLATION_DAMPING = 0.35;
 
 export interface PoseRecord {
   eventId: number;
@@ -135,12 +147,43 @@ export class CameraSE3Controller {
   private pendingMousePitchRad = 0;
   private dirty = false;
 
+  // Smoothed camera-local linear speeds (units/s) & angular velocities (rad/s)
+  private smoothFwdSpeed = 0;
+  private smoothStrafeSpeed = 0;
+  private smoothVertSpeed = 0;
+  private smoothVyaw = 0;
+  private smoothVpitch = 0;
+  private wasInMotion = false;
+
   private readonly history: PoseRecord[] = [];
   private lastAckRttMs = 0;
   private lastMotionStep = { forward: 0, strafe: 0, dyaw: 0, dpitch: 0 };
 
   public get isDirty(): boolean {
     return this.dirty;
+  }
+
+  public get hasActiveMotion(): boolean {
+    return (
+      this.activeKeys.size > 0 ||
+      this.dirty ||
+      Math.abs(this.pendingMouseYawRad) > 1e-4 ||
+      Math.abs(this.pendingMousePitchRad) > 1e-4 ||
+      Math.abs(this.smoothFwdSpeed) > 1e-3 ||
+      Math.abs(this.smoothStrafeSpeed) > 1e-3 ||
+      Math.abs(this.smoothVertSpeed) > 1e-3 ||
+      Math.abs(this.smoothVyaw) > 1e-3 ||
+      Math.abs(this.smoothVpitch) > 1e-3
+    );
+  }
+
+  private resetSmoothedVelocities(): void {
+    this.smoothFwdSpeed = 0;
+    this.smoothStrafeSpeed = 0;
+    this.smoothVertSpeed = 0;
+    this.smoothVyaw = 0;
+    this.smoothVpitch = 0;
+    this.wasInMotion = false;
   }
 
   public startCalibration(nowMs: number): void {
@@ -150,6 +193,7 @@ export class CameraSE3Controller {
     this.pendingMouseDy = 0;
     this.pendingMouseYawRad = 0;
     this.pendingMousePitchRad = 0;
+    this.resetSmoothedVelocities();
     this.dirty = false;
   }
 
@@ -199,6 +243,8 @@ export class CameraSE3Controller {
     this.pendingMouseDy = 0;
     this.pendingMouseYawRad = 0;
     this.pendingMousePitchRad = 0;
+    this.resetSmoothedVelocities();
+    this.dirty = true;
   }
 
   public accumulateMouse(movementX: number, movementY: number, nowMs: number): void {
@@ -249,13 +295,15 @@ export class CameraSE3Controller {
   }
 
   /**
-   * Advances local camera kinematics by `dt` seconds while honoring the server's <= 45 deg/s limit.
+   * Advances local camera kinematics by `dt` seconds with asymmetric C^1 exponential smoothing
+   * and coupled turn-translation damping while honoring the server's <= 24 deg/s limit.
    */
   public step(dtSec: number, nowMs: number): void {
     const dt = Math.min(Math.max(dtSec, 0), 0.1);
-    if (this.isCalibrating(nowMs) || this.needsPostCalibSync) {
+    if (this.isCalibrating(nowMs) || this.needsPostCalibSync || dt <= 1e-6) {
       this.pendingMouseYawRad = 0;
       this.pendingMousePitchRad = 0;
+      this.resetSmoothedVelocities();
       this.lastMotionStep = { forward: 0, strafe: 0, dyaw: 0, dpitch: 0 };
       return;
     }
@@ -282,7 +330,7 @@ export class CameraSE3Controller {
       maxRotStep
     );
 
-    // Rapidly decay unconsumed backlog instead of draining it slowly at 45 deg/s.
+    // Rapidly decay unconsumed backlog instead of draining it slowly.
     this.pendingMouseYawRad = THREE.MathUtils.clamp(
       (this.pendingMouseYawRad - mouseStepYaw) * residualDecay,
       -MAX_PENDING_MOUSE_RAD,
@@ -294,20 +342,40 @@ export class CameraSE3Controller {
       MAX_PENDING_MOUSE_RAD
     );
 
-    // Add keyboard rotation but keep total per-step rotation within the server limit.
-    const keyYawWanted = keyYawAxis * maxRotStep;
-    const keyPitchWanted = keyPitchAxis * maxRotStep;
-    const dyaw = THREE.MathUtils.clamp(mouseStepYaw + keyYawWanted, -maxRotStep, maxRotStep);
-    const dpitch = THREE.MathUtils.clamp(mouseStepPitch + keyPitchWanted, -maxRotStep, maxRotStep);
+    // Combine mouse + keyboard desired angular rates and apply asymmetric attack/release smoothing
+    const targetVyaw = THREE.MathUtils.clamp(
+      mouseStepYaw / dt + keyYawAxis * MAX_ROT_RAD_PER_S,
+      -MAX_ROT_RAD_PER_S,
+      MAX_ROT_RAD_PER_S
+    );
+    const targetVpitch = THREE.MathUtils.clamp(
+      mouseStepPitch / dt + keyPitchAxis * MAX_ROT_RAD_PER_S,
+      -MAX_ROT_RAD_PER_S,
+      MAX_ROT_RAD_PER_S
+    );
+
+    const smoothAxis = (cur: number, target: number, attackTau: number, releaseTau: number): number => {
+      const accelerating = Math.abs(target) > Math.abs(cur) && target * cur >= 0;
+      const tau = accelerating ? attackTau : releaseTau;
+      const alpha = 1.0 - Math.exp(-dt / tau);
+      const next = cur + (target - cur) * alpha;
+      return Math.abs(next) < 1e-4 && Math.abs(target) < 1e-4 ? 0 : next;
+    };
+
+    this.smoothVyaw = smoothAxis(this.smoothVyaw, targetVyaw, ROT_ATTACK_TAU_SEC, ROT_RELEASE_TAU_SEC);
+    this.smoothVpitch = smoothAxis(this.smoothVpitch, targetVpitch, ROT_ATTACK_TAU_SEC, ROT_RELEASE_TAU_SEC);
+
+    const dyaw = THREE.MathUtils.clamp(this.smoothVyaw * dt, -maxRotStep, maxRotStep);
+    const dpitch = THREE.MathUtils.clamp(this.smoothVpitch * dt, -maxRotStep, maxRotStep);
 
     this.yaw += dyaw;
-    this.pitch = THREE.MathUtils.clamp(this.pitch + dpitch, -0.8, 0.8);
-    if (Math.abs(dyaw) > 1e-6 || Math.abs(dpitch) > 1e-6) {
-      this.dirty = true;
-    }
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dpitch, -0.75, 0.75);
 
     const sprinting = this.activeKeys.has('SHIFT');
-    const speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const baseSpeed = sprinting ? SPRINT_SPEED : WALK_SPEED;
+    // Coupled motion budget: attenuate translation slightly during peak turning to protect attention overlap
+    const turnFrac = Math.min(1.0, Math.hypot(this.smoothVyaw, this.smoothVpitch) / MAX_ROT_RAD_PER_S);
+    const speed = baseSpeed * (1.0 - TURN_TRANSLATION_DAMPING * turnFrac);
 
     let fwdAxis = 0;
     let strafeAxis = 0;
@@ -320,57 +388,64 @@ export class CameraSE3Controller {
     if (this.activeKeys.has('Q')) vertAxis -= 1;
 
     const norm = Math.hypot(fwdAxis, strafeAxis, vertAxis);
-    if (norm > 1e-6) {
-      const scale = speed / Math.max(1, norm);
-      const cy = Math.cos(this.yaw);
-      const sy = Math.sin(this.yaw);
-      // OpenCV forward = (sin(yaw), 0, cos(yaw)), right = (cos(yaw), 0, -sin(yaw)), up = (0, -1, 0)
-      const vx = (sy * fwdAxis + cy * strafeAxis) * scale;
-      const vy = -vertAxis * scale;
-      const vz = (cy * fwdAxis - sy * strafeAxis) * scale;
+    const scale = norm > 1e-6 ? speed / Math.max(1, norm) : 0;
+    this.smoothFwdSpeed = smoothAxis(
+      this.smoothFwdSpeed,
+      fwdAxis * scale,
+      MOVE_ATTACK_TAU_SEC,
+      MOVE_RELEASE_TAU_SEC
+    );
+    this.smoothStrafeSpeed = smoothAxis(
+      this.smoothStrafeSpeed,
+      strafeAxis * scale,
+      MOVE_ATTACK_TAU_SEC,
+      MOVE_RELEASE_TAU_SEC
+    );
+    this.smoothVertSpeed = smoothAxis(
+      this.smoothVertSpeed,
+      vertAxis * scale,
+      MOVE_ATTACK_TAU_SEC,
+      MOVE_RELEASE_TAU_SEC
+    );
+
+    const cy = Math.cos(this.yaw);
+    const sy = Math.sin(this.yaw);
+    // OpenCV forward = (sin(yaw), 0, cos(yaw)), right = (cos(yaw), 0, -sin(yaw)), up = (0, -1, 0)
+    const vx = sy * this.smoothFwdSpeed + cy * this.smoothStrafeSpeed;
+    const vy = -this.smoothVertSpeed;
+    const vz = cy * this.smoothFwdSpeed - sy * this.smoothStrafeSpeed;
+
+    const movingNow =
+      Math.hypot(vx, vy, vz) > 1e-4 || Math.abs(this.smoothVyaw) > 1e-4 || Math.abs(this.smoothVpitch) > 1e-4;
+    if (movingNow) {
       this.x += vx * dt;
       this.y += vy * dt;
       this.z += vz * dt;
       this.dirty = true;
+      this.wasInMotion = true;
+    } else if (this.wasInMotion) {
+      // Emit one clean zero-velocity packet right as smoothed motion settles to rest
+      this.dirty = true;
+      this.wasInMotion = false;
     }
 
     this.lastMotionStep = {
-      forward: fwdAxis,
-      strafe: strafeAxis,
-      dyaw: dt > 1e-4 ? dyaw / dt : 0,
-      dpitch: dt > 1e-4 ? dpitch / dt : 0,
+      forward: THREE.MathUtils.clamp(this.smoothFwdSpeed / Math.max(WALK_SPEED, 1e-3), -1.5, 1.5),
+      strafe: THREE.MathUtils.clamp(this.smoothStrafeSpeed / Math.max(WALK_SPEED, 1e-3), -1.5, 1.5),
+      dyaw: this.smoothVyaw,
+      dpitch: this.smoothVpitch,
     };
   }
 
   public getVelocities(): ExtrapolatedVelocity {
-    const sprinting = this.activeKeys.has('SHIFT');
-    const speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
-    let fwd = 0;
-    let strafe = 0;
-    let vert = 0;
-    let keyYaw = 0;
-    let keyPitch = 0;
-    if (this.activeKeys.has('W')) fwd += 1;
-    if (this.activeKeys.has('S')) fwd -= 1;
-    if (this.activeKeys.has('D')) strafe += 1;
-    if (this.activeKeys.has('A')) strafe -= 1;
-    if (this.activeKeys.has('E')) vert += 1;
-    if (this.activeKeys.has('Q')) vert -= 1;
-    if (this.activeKeys.has('J') || this.activeKeys.has('ARROWLEFT')) keyYaw -= 1;
-    if (this.activeKeys.has('L') || this.activeKeys.has('ARROWRIGHT')) keyYaw += 1;
-    if (this.activeKeys.has('I') || this.activeKeys.has('ARROWUP')) keyPitch += 1;
-    if (this.activeKeys.has('K') || this.activeKeys.has('ARROWDOWN')) keyPitch -= 1;
-
-    const norm = Math.hypot(fwd, strafe, vert);
-    const scale = norm > 1e-6 ? speed / Math.max(1, norm) : 0;
     const cy = Math.cos(this.yaw);
     const sy = Math.sin(this.yaw);
     return {
-      vx: (sy * fwd + cy * strafe) * scale,
-      vy: -vert * scale,
-      vz: (cy * fwd - sy * strafe) * scale,
-      vyaw: keyYaw * MAX_ROT_RAD_PER_S,
-      vpitch: keyPitch * MAX_ROT_RAD_PER_S,
+      vx: sy * this.smoothFwdSpeed + cy * this.smoothStrafeSpeed,
+      vy: -this.smoothVertSpeed,
+      vz: cy * this.smoothFwdSpeed - sy * this.smoothStrafeSpeed,
+      vyaw: this.smoothVyaw,
+      vpitch: this.smoothVpitch,
     };
   }
 

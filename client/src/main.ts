@@ -117,16 +117,20 @@ function activeFactionAccentHex(): number {
   return foregroundPass.activeVariant === 'imc_heavy' ? 0x38d6ff : 0xff9d1c;
 }
 
-function triggerReset(): void {
+function triggerReset(openModal = true): void {
   const now = performance.now();
   latestCollisionRisk = 0.0;
   latestBeaconProximity = demoProxOverride ?? 0.0;
   latestBeaconInRange = demoLockOverride;
   latestBeaconXyz = null;
+  cameraCtrl.clearInputs();
   framePacer.clear();
   radarPass.clear();
   hud.clearError();
   hud.hideSettlement();
+  if (openModal && document.pointerLockElement === canvas) {
+    document.exitPointerLock();
+  }
   hud.triggerNeuralBoot(foregroundPass.activeVariant);
   cameraCtrl.resetAll(now);
   const eventId = wsClient.nextEventId();
@@ -135,6 +139,9 @@ function triggerReset(): void {
     event_id: eventId,
     reason: 'user_reset',
   });
+  if (openModal) {
+    hud.setMissionModalOpen(true);
+  }
 }
 
 async function deploySelectedLevel(level: LevelSummary, chassis: CockpitVariant): Promise<void> {
@@ -197,7 +204,7 @@ const hud = new HUDController(defaultWsUrl, {
     syncAllToggles();
   },
   onTriggerScan: () => triggerScanPulse(),
-  onReset: () => triggerReset(),
+  onReset: () => triggerReset(true),
   onDeployLevel: (lvl, chassis) => {
     void deploySelectedLevel(lvl, chassis);
   },
@@ -368,7 +375,7 @@ window.addEventListener('keydown', (ev: KeyboardEvent) => {
     return;
   }
   if (key === 'R') {
-    if (!ev.repeat) triggerReset();
+    if (!ev.repeat) triggerReset(!ev.shiftKey);
     return;
   }
   if (key === 'H' || code === 'Tab') {
@@ -475,8 +482,7 @@ function animate(nowMs: number): void {
   cameraCtrl.step(dtSec, nowMs);
   const motion = cameraCtrl.motionRates;
   const isMoving =
-    cameraCtrl.activeKeys.size > 0 ||
-    cameraCtrl.isDirty ||
+    cameraCtrl.hasActiveMotion ||
     Math.abs(motion.dyaw) > 0.01 ||
     Math.abs(motion.dpitch) > 0.01;
   if (isMoving && nowMs - lastControlSendMs >= 95) {
