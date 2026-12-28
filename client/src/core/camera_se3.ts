@@ -46,17 +46,17 @@ export const MAX_ROT_RAD_PER_S = THREE.MathUtils.degToRad(24); // 24 deg/s match
 export const WALK_SPEED = 0.88; // 0.22 per 0.25 s latent
 export const SPRINT_SPEED = 1.4; // 0.35 per 0.25 s latent
 export const CALIBRATION_MS = 1000;
-export const MOUSE_SENS_RAD_PER_PX = 0.001;
+export const MOUSE_SENS_RAD_PER_PX = 0.0016;
 
-// Residual mouse backlog cap (~8 deg) and fast post-release decay time constant.
-export const MAX_PENDING_MOUSE_RAD = 0.14;
-const MOUSE_RESIDUAL_TAU_SEC = 0.045;
+// Bounded mouse backlog (~7.7 deg) drained cleanly at <= 24 deg/s with 0% forced deletion
+// so normal flicks are fully preserved and settle naturally within ~0.38 s on release.
+export const MAX_PENDING_MOUSE_RAD = 0.135;
 
-// Asymmetric attack/release smoothing time constants (heavy Titan inertia on ramp-up, crisp settle on release)
-const MOVE_ATTACK_TAU_SEC = 0.26;
-const MOVE_RELEASE_TAU_SEC = 0.16;
-const ROT_ATTACK_TAU_SEC = 0.16;
-const ROT_RELEASE_TAU_SEC = 0.075;
+// Light single-stage attack/release smoothing (eliminates square-wave spikes without adding sluggish lag)
+const MOVE_ATTACK_TAU_SEC = 0.09;
+const MOVE_RELEASE_TAU_SEC = 0.06;
+const ROT_ATTACK_TAU_SEC = 0.045;
+const ROT_RELEASE_TAU_SEC = 0.022;
 const TURN_TRANSLATION_DAMPING = 0.35;
 
 export interface PoseRecord {
@@ -158,6 +158,8 @@ export class CameraSE3Controller {
   private readonly history: PoseRecord[] = [];
   private lastAckRttMs = 0;
   private lastMotionStep = { forward: 0, strafe: 0, dyaw: 0, dpitch: 0 };
+  private smoothWarpYaw = 0;
+  private smoothWarpPitch = 0;
 
   public get isDirty(): boolean {
     return this.dirty;
@@ -205,6 +207,8 @@ export class CameraSE3Controller {
     this.pitch = 0;
     this.history.length = 0;
     this.lastAckRttMs = 0;
+    this.smoothWarpYaw = 0;
+    this.smoothWarpPitch = 0;
     this.lastMotionStep = { forward: 0, strafe: 0, dyaw: 0, dpitch: 0 };
     this.startCalibration(nowMs);
   }
@@ -309,7 +313,6 @@ export class CameraSE3Controller {
     }
 
     const maxRotStep = MAX_ROT_RAD_PER_S * dt;
-    const residualDecay = Math.exp(-dt / MOUSE_RESIDUAL_TAU_SEC);
 
     let keyYawAxis = 0;
     let keyPitchAxis = 0;
@@ -318,7 +321,7 @@ export class CameraSE3Controller {
     if (this.activeKeys.has('I') || this.activeKeys.has('ARROWUP')) keyPitchAxis += 1;
     if (this.activeKeys.has('K') || this.activeKeys.has('ARROWDOWN')) keyPitchAxis -= 1;
 
-    // Consume at most one server-allowed rotational step from mouse backlog.
+    // Drain mouse backlog cleanly at <= MAX_ROT_RAD_PER_S with zero forced deletion
     const mouseStepYaw = THREE.MathUtils.clamp(
       this.pendingMouseYawRad,
       -maxRotStep,
@@ -330,17 +333,18 @@ export class CameraSE3Controller {
       maxRotStep
     );
 
-    // Rapidly decay unconsumed backlog instead of draining it slowly.
     this.pendingMouseYawRad = THREE.MathUtils.clamp(
-      (this.pendingMouseYawRad - mouseStepYaw) * residualDecay,
+      this.pendingMouseYawRad - mouseStepYaw,
       -MAX_PENDING_MOUSE_RAD,
       MAX_PENDING_MOUSE_RAD
     );
     this.pendingMousePitchRad = THREE.MathUtils.clamp(
-      (this.pendingMousePitchRad - mouseStepPitch) * residualDecay,
+      this.pendingMousePitchRad - mouseStepPitch,
       -MAX_PENDING_MOUSE_RAD,
       MAX_PENDING_MOUSE_RAD
     );
+    if (Math.abs(this.pendingMouseYawRad) < 1e-5) this.pendingMouseYawRad = 0;
+    if (Math.abs(this.pendingMousePitchRad) < 1e-5) this.pendingMousePitchRad = 0;
 
     // Combine mouse + keyboard desired angular rates and apply asymmetric attack/release smoothing
     const targetVyaw = THREE.MathUtils.clamp(
@@ -531,7 +535,6 @@ export class CameraSE3Controller {
     let ackYaw = this.yaw;
     let ackPitch = this.pitch;
 
-    // Prefer exact server-rendered pose when available, while still measuring RTT from ackEventId
     if (ackEventId > 0) {
       for (let i = this.history.length - 1; i >= 0; i--) {
         if (this.history[i].eventId === ackEventId) {
@@ -543,23 +546,41 @@ export class CameraSE3Controller {
       }
     }
 
+    // Always prefer the server's actual rendered orientation (`framePoseC2W`) in BOTH se3_pose
+    // and camera_actions modes so Homography tracks the true displayed image without chunk-boundary snap-back.
     if (framePoseC2W) {
       const srv = extractPoseFromC2W(framePoseC2W);
-      if (srv && this.mode === 'camera_actions') {
+      if (srv) {
         ackYaw = srv.yaw;
         ackPitch = srv.pitch;
+        // Imperceptibly reconcile any tiny steady-state drift when the player is idle
+        if (!this.hasActiveMotion) {
+          const driftYaw = Math.atan2(Math.sin(srv.yaw - this.yaw), Math.cos(srv.yaw - this.yaw));
+          const driftPitch = srv.pitch - this.pitch;
+          this.yaw += driftYaw * 0.04;
+          this.pitch = THREE.MathUtils.clamp(this.pitch + driftPitch * 0.04, -0.75, 0.75);
+        }
       }
     }
 
-    // Clamp residual delta so extreme rotational lag does not tear the quad past cockpit bounds
-    const maxYawLag = THREE.MathUtils.degToRad(16);
-    const maxPitchLag = THREE.MathUtils.degToRad(11);
-    const clampedLocalYaw = ackYaw + THREE.MathUtils.clamp(this.yaw - ackYaw, -maxYawLag, maxYawLag);
-    const clampedLocalPitch =
-      ackPitch + THREE.MathUtils.clamp(this.pitch - ackPitch, -maxPitchLag, maxPitchLag);
+    // Wrap residual yaw into [-pi, pi] and bound gently so rotational lag never tears or jerks the quad
+    const maxYawLag = THREE.MathUtils.degToRad(10);
+    const maxPitchLag = THREE.MathUtils.degToRad(7);
+    const rawDiffYaw = Math.atan2(Math.sin(this.yaw - ackYaw), Math.cos(this.yaw - ackYaw));
+    const targetWarpYaw = THREE.MathUtils.clamp(rawDiffYaw, -maxYawLag, maxYawLag);
+    const targetWarpPitch = THREE.MathUtils.clamp(this.pitch - ackPitch, -maxPitchLag, maxPitchLag);
+
+    // When live server pose is present, smoothly damp residual changes to eliminate frame-step jitter
+    if (framePoseC2W) {
+      this.smoothWarpYaw += (targetWarpYaw - this.smoothWarpYaw) * 0.35;
+      this.smoothWarpPitch += (targetWarpPitch - this.smoothWarpPitch) * 0.35;
+    } else {
+      this.smoothWarpYaw = targetWarpYaw;
+      this.smoothWarpPitch = targetWarpPitch;
+    }
 
     const rAck = buildRotationC2W(ackYaw, ackPitch);
-    const rLocal = buildRotationC2W(clampedLocalYaw, clampedLocalPitch);
+    const rLocal = buildRotationC2W(ackYaw + this.smoothWarpYaw, ackPitch + this.smoothWarpPitch);
     const rAckT = rAck.clone().transpose();
     return rAckT.multiply(rLocal);
   }

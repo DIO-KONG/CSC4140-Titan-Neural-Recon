@@ -151,7 +151,7 @@ export class AsyncFramePacer {
     }
 
     const baseIntervalMs = 1000 / this.targetFps;
-    const intervalMs = this.queue.length >= 4 ? baseIntervalMs * 0.82 : baseIntervalMs;
+    const intervalMs = this.queue.length >= 2 ? baseIntervalMs * 0.78 : baseIntervalMs;
 
     if (this.queue.length > 0 && (this.displayedBitmap === null || nowMs - this.lastDrawMs >= intervalMs)) {
       const next = this.queue.shift()!;

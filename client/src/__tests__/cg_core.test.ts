@@ -140,6 +140,30 @@ describe('SE(3) Camera Kinematics & Latency Residual', () => {
     expect(Math.hypot(ctrl.getVelocities().vx, ctrl.getVelocities().vz)).toBeLessThan(0.01);
     expect(Math.abs(ctrl.getVelocities().vyaw)).toBeLessThan(0.01);
   });
+
+  it('preserves normal 80px mouse flicks without forced deletion and anchors Homography to server framePoseC2W in se3_pose mode', () => {
+    const ctrl = new CameraSE3Controller();
+    ctrl.resetAll(0);
+    const t0 = CALIBRATION_MS + 50;
+    ctrl.syncFromServerPoseIfNeeded(t0, buildPoseMatrix4x4(0, 0, 0, 0, 0));
+
+    // Normal 80px mouse flick -> 80 * 0.0016 = 0.128 rad (~7.3 deg) must be preserved almost 100%
+    ctrl.accumulateMouse(80, 0, t0);
+    for (let i = 1; i <= 35; i++) {
+      ctrl.step(0.016, t0 + 16 * i);
+    }
+    expect(ctrl.yaw).toBeGreaterThan(0.115);
+    expect(ctrl.yaw).toBeLessThan(0.14);
+
+    // Emit se3_pose event at yaw ~= 0.128 rad, then receive a frame whose server pose is only partway (0.04 rad):
+    // Homography MUST track the true server framePoseC2W (positive residual ~0.088 rad) instead of snapping to 0!
+    let seq = 0;
+    ctrl.buildEventMessage(() => ++seq, t0 + 600);
+    const serverPartwayPose = buildPoseMatrix4x4(0, 0, 0, 0.04, 0);
+    const deltaR = ctrl.computeResidualRotation(1, serverPartwayPose, t0 + 700);
+    const ray = new THREE.Vector3(0, 0, 1).applyMatrix3(deltaR);
+    expect(ray.x).toBeGreaterThan(0.02); // Positive forward residual (no snap-back to 0!)
+  });
 });
 
 describe('Fragment-Shader Ray Homography & OpenCV-to-OpenGL Basis Change', () => {

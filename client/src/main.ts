@@ -40,7 +40,7 @@ const backgroundPass = new BackgroundPass(window.innerWidth, window.innerHeight)
 const foregroundPass = new CockpitForegroundPass(window.innerWidth, window.innerHeight, renderer);
 const radarPass = new RadarPass();
 const lightSampler = new BackgroundLightSampler();
-const framePacer = new AsyncFramePacer(16, 4);
+const framePacer = new AsyncFramePacer(16, 2);
 const cameraCtrl = new CameraSE3Controller();
 
 // Bind offscreen 3D point-cloud radar texture directly to cockpit center-console display shader
@@ -434,7 +434,12 @@ window.addEventListener('keydown', (ev: KeyboardEvent) => {
 
   if (hud.isModalOpen()) return;
   if (MOVEMENT_KEYS.has(key) && cameraCtrl.handleKeyDown(key) && !ev.repeat) {
-    sendControlNow(performance.now());
+    if (cameraCtrl.mode === 'camera_actions') {
+      sendControlNow(performance.now());
+    } else {
+      // Let the next 60 Hz frame run `cameraCtrl.step()` first so the immediate packet carries non-zero velocity
+      lastControlSendMs = 0;
+    }
   }
 });
 
@@ -442,7 +447,11 @@ window.addEventListener('keyup', (ev: KeyboardEvent) => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
   const key = ev.key.toUpperCase();
   if (MOVEMENT_KEYS.has(key) && cameraCtrl.handleKeyUp(key)) {
-    sendControlNow(performance.now());
+    if (cameraCtrl.mode === 'camera_actions') {
+      sendControlNow(performance.now());
+    } else {
+      lastControlSendMs = 0;
+    }
   }
 });
 

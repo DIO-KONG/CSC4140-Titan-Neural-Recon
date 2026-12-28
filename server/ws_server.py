@@ -68,7 +68,7 @@ class RealtimeStreamingServer:
         self,
         engine: WorldEngine,
         recon: StreamingRecon3D | None = None,
-        max_send_queue: int = 8,
+        max_send_queue: int = 4,
         game_loop: GameLoopManager | None = None,
         enable_game_loop: bool = True,
     ) -> None:

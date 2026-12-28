@@ -198,3 +198,53 @@ def test_se3_pose_rotation_clamping_nan_rejection_and_dynamic_prompt_continuity(
     bad[0, 3] = float("nan")
     with pytest.raises(ValueError, match="non-finite"):
         sanitize_se3(bad)
+
+
+def test_se3_pose_zero_reverse_pullback_and_short_tap_preservation() -> None:
+    """Verify multi-pose se3_pose never reverses/pulls back after turning, preserves short taps, and bridges jitter."""
+    ctrl = StreamingControl()
+    _ = ctrl.sample_relative_poses(chunk_id=0, n_latents=4)
+
+    def _yaw_pose(z: float, yaw_rad: float) -> np.ndarray:
+        T = np.eye(4, dtype=np.float64)
+        c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+        T[:3, :3] = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+        T[2, 3] = z
+        return T
+
+    # 1) Turn right (+5 deg/latent), then immediately send a stationary pose at a SMALLER absolute yaw (2 deg):
+    #    Server MUST NEVER reverse-rotate backward (negative yaw) to chase the smaller absolute angle!
+    turn_targets = [_yaw_pose(0.0, math.radians(5.0 * (k + 1))) for k in range(4)]
+    ctrl.update_se3_poses(turn_targets, event_id=10)
+    rel_turn = ctrl.sample_relative_poses(chunk_id=1, n_latents=4)
+    for k in range(4):
+        assert rel_turn[k, 0, 2] > 0.0  # OpenCV R[0, 2] = sin(yaw) > 0 (turning right)
+
+    stop_smaller = [_yaw_pose(0.0, math.radians(2.0))] * 4
+    ctrl.update_se3_poses(stop_smaller, event_id=11)
+    rel_stop = ctrl.sample_relative_poses(chunk_id=2, n_latents=4)
+    for k in range(4):
+        assert rel_stop[k, 0, 2] >= -1e-6  # Strictly >= 0: ZERO reverse pull-back!
+
+    # 2) Short tap + quick mouse flick that starts AND stops BEFORE the next chunk boundary MUST be replayed!
+    ctrl2 = StreamingControl(smoothing_alpha=1.0)
+    _ = ctrl2.sample_relative_poses(chunk_id=0, n_latents=4)
+    tap_targets = [_yaw_pose(0.22 * (k + 1), math.radians(5.0 * (k + 1))) for k in range(4)]
+    ctrl2.update_se3_poses(tap_targets, event_id=20)
+    # Player releases immediately -> zero-velocity packet arrives before sample_relative_poses!
+    release_targets = [_yaw_pose(0.22, math.radians(5.0))] * 4
+    ctrl2.update_se3_poses(release_targets, event_id=21)
+    rel_tap = ctrl2.sample_relative_poses(chunk_id=1, n_latents=4)
+    assert float(rel_tap[0, 2, 3]) > 0.05  # Forward tap preserved!
+    assert float(rel_tap[0, 0, 2]) > 0.02  # Right mouse flick preserved!
+    assert float(rel_tap[3, 2, 3]) == pytest.approx(0.0, abs=1e-5)  # Drains cleanly to rest!
+
+    # 3) Sustained hold bridges brief jitter (next chunk with no fresh packet still advances cleanly)
+    ctrl3 = StreamingControl(smoothing_alpha=1.0, se3_hold_timeout_s=1.0)
+    _ = ctrl3.sample_relative_poses(chunk_id=0, n_latents=4)
+    walk_targets = [_yaw_pose(0.20 * (k + 1), 0.0) for k in range(4)]
+    ctrl3.update_se3_poses(walk_targets, event_id=30)
+    _ = ctrl3.sample_relative_poses(chunk_id=1, n_latents=4)
+    rel_jitter = ctrl3.sample_relative_poses(chunk_id=2, n_latents=4)
+    assert float(rel_jitter[0, 2, 3]) > 0.14  # Held smoothly instead of dropping to zero!
+

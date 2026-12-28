@@ -22,16 +22,22 @@ Coordinate-Frame & Mathematical Conventions
      walk = 0.22 / sprint = 0.35 (ceiling 0.40 per latent) to stay well inside LingBot-World 2.0's
      local_attn_size=18 overlap envelope and prevent KV-cache sink_size=6 initial-frame snap-back.
    - Simultaneous high-rate turning tapers translation by up to 35% (coupled motion budget).
-   - In multi-pose `se3_pose` mode (`len >= 2`), translation velocity is extracted from consecutive
-     client-extrapolated poses `inv(T[k-1]) @ T[k]` rather than chasing stale absolute positions
-     across 1-1.5 s network/chunk RTT, completely eliminating latency catch-up sprint bursts.
-   - Per-latent relative translation and so(3) rotation vectors pass through a first-order EMA
-     smoother (`smoothing_alpha`) so consecutive latents remain C^1 smooth under network jitter.
+   - In multi-pose `se3_pose` mode (`len >= 2`), BOTH translation and rotation steps are extracted
+     from consecutive client-extrapolated poses `inv(T[k-1]) @ T[k]` rather than chasing stale
+     absolute targets across 1-1.5 s RTT, completely eliminating latency catch-up sprint bursts
+     and overshoot reverse pull-back ("回拉").
+   - Short taps/mouse flicks that start and release between chunk boundaries are preserved in a
+     bounded between-chunk impulse accumulator (`_se3_tap_trans`, `_se3_tap_rotvec`) so quick
+     inputs are never dropped, and active `se3_pose` velocity bridges brief network jitter up to
+     `se3_hold_timeout_s` (0.55 s) before smoothly coasting to rest.
+   - Per-latent relative translation and so(3) rotation vectors pass through a light EMA guardrail
+     (`smoothing_alpha = 0.85`) keeping consecutive latents C^1 smooth without adding sluggish lag.
 """
 from __future__ import annotations
 
 import math
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,8 +50,9 @@ MAX_ROT_DEG_PER_S = 24.0
 WALK_SPEED = 0.22
 SPRINT_SPEED = 0.35
 DEFAULT_MAX_TRANSLATION_STEP = 0.40
-DEFAULT_SMOOTHING_ALPHA = 0.65
+DEFAULT_SMOOTHING_ALPHA = 0.85
 DEFAULT_TURN_TRANSLATION_DAMPING = 0.35
+DEFAULT_SE3_HOLD_TIMEOUT_S = 0.55
 
 # Map both short protocol key names ("W", "SHIFT", "LEFT") and browser KeyboardEvent.code
 # ("KeyW", "ShiftLeft", "ArrowLeft") into canonical action axes.
@@ -217,6 +224,7 @@ class StreamingControl:
     max_translation_step: float = DEFAULT_MAX_TRANSLATION_STEP
     smoothing_alpha: float = DEFAULT_SMOOTHING_ALPHA
     turn_translation_damping: float = DEFAULT_TURN_TRANSLATION_DAMPING
+    se3_hold_timeout_s: float = DEFAULT_SE3_HOLD_TIMEOUT_S
     slots: int = 4
     reset_exc_cls: type[Exception] = ControlRolloutReset
 
@@ -226,6 +234,10 @@ class StreamingControl:
     _mouse_yaw_deg: float = field(default=0.0, init=False)
     _mouse_pitch_deg: float = field(default=0.0, init=False)
     _pending_se3_c2w: list[np.ndarray] | None = field(default=None, init=False)
+    _last_se3_c2w: list[np.ndarray] | None = field(default=None, init=False)
+    _last_se3_ts: float = field(default=-1e9, init=False)
+    _se3_tap_trans: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
+    _se3_tap_rotvec: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
     _current_c2w: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float64), init=False)
     _smooth_trans: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
     _smooth_rotvec: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64), init=False)
@@ -262,6 +274,9 @@ class StreamingControl:
             self._held_keys = norm
             self._per_slot_keys = None
             self._pending_se3_c2w = None
+            self._last_se3_c2w = None
+            self._se3_tap_trans[:] = 0.0
+            self._se3_tap_rotvec[:] = 0.0
             if event_id is not None:
                 self._last_event_id = int(event_id)
 
@@ -274,6 +289,9 @@ class StreamingControl:
             self._per_slot_keys = parsed
             self._held_keys = set(parsed[-1])
             self._pending_se3_c2w = None
+            self._last_se3_c2w = None
+            self._se3_tap_trans[:] = 0.0
+            self._se3_tap_rotvec[:] = 0.0
             if event_id is not None:
                 self._last_event_id = int(event_id)
 
@@ -293,8 +311,35 @@ class StreamingControl:
         sanitized = [sanitize_se3(np.asarray(p, dtype=np.float64)) for p in poses_c2w]
         if not sanitized:
             return
+        now = time.monotonic()
         with self._lock:
+            dt_pkt = float(np.clip(now - self._last_se3_ts, 0.02, 0.25)) if self._last_se3_ts > 0 else 0.095
+            self._last_se3_ts = now
             self._pending_se3_c2w = sanitized
+
+            if len(sanitized) >= 2:
+                vel_rel = np.linalg.inv(sanitized[0]) @ sanitized[1]
+                pkt_trans = vel_rel[:3, 3]
+                pkt_rotvec = _so3_log(vel_rel[:3, :3])
+                if float(np.linalg.norm(pkt_trans)) > 1e-4 or float(np.linalg.norm(pkt_rotvec)) > 1e-4:
+                    # Accumulate short taps/mouse flicks that might release before the next chunk boundary
+                    frac = dt_pkt / SLOT_SECONDS
+                    max_step_rad = math.radians(self.max_rot_deg_per_s * (TEMPORAL_STRIDE / self.fps))
+                    self._se3_tap_trans = _clamp_vec3(
+                        self._se3_tap_trans + pkt_trans * frac,
+                        2.0 * self.max_translation_step,
+                    )
+                    self._se3_tap_rotvec = _clamp_vec3(
+                        self._se3_tap_rotvec + pkt_rotvec * frac,
+                        2.0 * max_step_rad,
+                    )
+                    self._last_se3_c2w = sanitized
+                else:
+                    # Explicit zero-velocity stop packet immediately cancels jitter hold
+                    self._last_se3_c2w = None
+            else:
+                self._last_se3_c2w = None
+
             if intrinsics and len(intrinsics) == 4:
                 self._intrinsics = tuple(float(x) for x in intrinsics)  # type: ignore[assignment]
             if event_id is not None:
@@ -335,6 +380,10 @@ class StreamingControl:
                 np.eye(4, dtype=np.float64) if initial_c2w is None else sanitize_se3(initial_c2w)
             )
             self._pending_se3_c2w = None
+            self._last_se3_c2w = None
+            self._last_se3_ts = -1e9
+            self._se3_tap_trans[:] = 0.0
+            self._se3_tap_rotvec[:] = 0.0
             self._mouse_yaw_deg = 0.0
             self._mouse_pitch_deg = 0.0
             self._smooth_trans[:] = 0.0
@@ -386,6 +435,15 @@ class StreamingControl:
             ack_eid = self._last_event_id
             se3_targets = self._pending_se3_c2w
             self._pending_se3_c2w = None
+            se3_held_fallback = False
+            if (
+                se3_targets is None
+                and self._last_se3_c2w is not None
+                and (time.monotonic() - self._last_se3_ts) <= self.se3_hold_timeout_s
+            ):
+                # Bridge brief 100-400 ms network jitter without dropping sustained WASD/turn input
+                se3_targets = self._last_se3_c2w
+                se3_held_fallback = True
             per_slot = self._per_slot_keys
             self._per_slot_keys = None
             held = set(self._held_keys)
@@ -418,6 +476,8 @@ class StreamingControl:
                     self._intro_remaining -= 1
                 self._smooth_trans[:] = 0.0
                 self._smooth_rotvec[:] = 0.0
+                self._se3_tap_trans[:] = 0.0
+                self._se3_tap_rotvec[:] = 0.0
                 player_start = start_idx + intro_slots_here
             else:
                 player_start = start_idx
@@ -461,21 +521,49 @@ class StreamingControl:
 
                 if se3_targets is not None:
                     n_tgt = len(se3_targets)
+                    # Determine whether this multi-pose packet encodes live non-zero velocity
+                    has_live_vel = False
+                    if n_tgt >= 2:
+                        probe_rel = np.linalg.inv(se3_targets[0]) @ se3_targets[1]
+                        has_live_vel = (
+                            float(np.linalg.norm(probe_rel[:3, 3])) > 1e-4
+                            or float(np.linalg.norm(_so3_log(probe_rel[:3, :3]))) > 1e-4
+                        )
+                    if has_live_vel:
+                        # Live sustained motion supersedes any between-chunk tap accumulator
+                        self._se3_tap_trans[:] = 0.0
+                        self._se3_tap_rotvec[:] = 0.0
+
                     for i in range(player_start, n_latents):
                         src_idx = min(n_tgt - 1, int(i * n_tgt / max(1, n_latents)))
-                        target = se3_targets[src_idx]
                         if n_tgt >= 2:
-                            # Latency-immune velocity extraction: consecutive client poses encode
-                            # the smoothed per-latent translation step without chasing 1.5s-stale
-                            # absolute world coordinates.
-                            step_hi = max(1, src_idx)
-                            step_lo = step_hi - 1
-                            vel_rel = np.linalg.inv(se3_targets[step_lo]) @ se3_targets[step_hi]
-                            raw_trans = vel_rel[:3, 3]
-                            # Orientation still converges smoothly to the player's aimed heading
-                            rot_err = self._current_c2w[:3, :3].T @ target[:3, :3]
-                            raw_rotvec = _so3_log(rot_err)
+                            if has_live_vel:
+                                # Pure relative twist from consecutive poses: immune to both
+                                # 1.5s translation RTT lag AND extrapolated rotation overshoot pull-back.
+                                step_hi = max(1, src_idx)
+                                step_lo = step_hi - 1
+                                vel_rel = np.linalg.inv(se3_targets[step_lo]) @ se3_targets[step_hi]
+                                scale_hold = 0.85 if se3_held_fallback else 1.0
+                                raw_trans = vel_rel[:3, 3] * scale_hold
+                                raw_rotvec = _so3_log(vel_rel[:3, :3]) * scale_hold
+                            elif (
+                                float(np.linalg.norm(self._se3_tap_trans)) > 1e-4
+                                or float(np.linalg.norm(self._se3_tap_rotvec)) > 1e-4
+                            ):
+                                # Replay short tap/flick accumulated before the player released
+                                raw_trans = _clamp_vec3(self._se3_tap_trans, self.max_translation_step)
+                                raw_rotvec = _clamp_vec3(self._se3_tap_rotvec, max_step_rad)
+                                self._se3_tap_trans = self._se3_tap_trans - raw_trans
+                                self._se3_tap_rotvec = self._se3_tap_rotvec - raw_rotvec
+                                if float(np.linalg.norm(self._se3_tap_trans)) < 1e-4:
+                                    self._se3_tap_trans[:] = 0.0
+                                if float(np.linalg.norm(self._se3_tap_rotvec)) < 1e-4:
+                                    self._se3_tap_rotvec[:] = 0.0
+                            else:
+                                raw_trans = np.zeros(3, dtype=np.float64)
+                                raw_rotvec = np.zeros(3, dtype=np.float64)
                         else:
+                            target = se3_targets[src_idx]
                             rel = np.linalg.inv(self._current_c2w) @ target
                             raw_trans = rel[:3, 3]
                             raw_rotvec = _so3_log(rel[:3, :3])
