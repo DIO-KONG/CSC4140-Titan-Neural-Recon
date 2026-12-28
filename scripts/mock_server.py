@@ -1009,7 +1009,9 @@ async def run_server(
         host,
         port,
         process_request=make_health_handler(fps, replay),
+        compression=None,
         max_size=2**23,
+        write_limit=2**20,
     ):
         await asyncio.Future()
 

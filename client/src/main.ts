@@ -463,6 +463,11 @@ window.addEventListener('resize', () => {
   foregroundPass.setViewportSize(w, h);
 });
 
+const qualityParam = params.get('q');
+if (qualityParam !== null && Number.isFinite(Number(qualityParam))) {
+  wsClient.setOutputQuality(Number(qualityParam));
+}
+
 wsClient.connect(defaultWsUrl);
 
 // Open the Titanfall Deployment + Protocol 2 Briefing overlay on startup while live /health & stream initialize

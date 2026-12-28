@@ -502,9 +502,15 @@ async def serve_forever(
             host,
             port,
             process_request=srv.process_request,
+            # Disable permessage-deflate: frames are already WebP-compressed binary payloads;
+            # synchronous zlib compression on the asyncio loop adds CPU stalls without shrinking size.
+            compression=None,
             max_size=2**23,
-            ping_interval=30,
-            ping_timeout=60,
+            # 1 MiB write buffer (up from 32 KiB default) eliminates per-frame backpressure pauses
+            # during 16-frame chunk bursts over Cloudflare HTTP/2 tunnels.
+            write_limit=2**20,
+            ping_interval=15,
+            ping_timeout=45,
         ):
             await asyncio.Future()
     finally:

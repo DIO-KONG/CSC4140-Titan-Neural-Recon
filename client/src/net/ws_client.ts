@@ -37,10 +37,20 @@ export class RealtimeWsClient {
   private prompt =
     'First-person view moving through an ancient alien sandstone canyon at golden dusk, weathered carved stone pillars with faint cyan energy runes flanking a clear rocky path, photorealistic game footage, no HUD.';
   private firstFrameBytes: Uint8Array | null = null;
+  private outputQuality = 76;
+  private manualDisconnect = false;
+  private reconnectTimerId: number | null = null;
+  private reconnectAttempts = 0;
 
   constructor(initialUrl: string, callbacks: WsCallbacks) {
     this.wsUrl = initialUrl;
     this.callbacks = callbacks;
+  }
+
+  public setOutputQuality(q: number): void {
+    if (Number.isFinite(q)) {
+      this.outputQuality = Math.round(Math.max(50, Math.min(95, q)));
+    }
   }
 
   public get url(): string {
@@ -85,11 +95,34 @@ export class RealtimeWsClient {
     return eventId;
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimerId !== null) {
+      window.clearTimeout(this.reconnectTimerId);
+      this.reconnectTimerId = null;
+    }
+  }
+
+  private closeSocketQuietly(): void {
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
+      if (old.readyState === WebSocket.OPEN || old.readyState === WebSocket.CONNECTING) {
+        old.close(1000, 'client reconnect');
+      }
+    }
+  }
+
   public connect(newUrl?: string): void {
     if (newUrl && newUrl.trim().length > 0) {
       this.wsUrl = newUrl.trim();
     }
-    this.disconnect(false);
+    this.clearReconnectTimer();
+    this.manualDisconnect = false;
+    this.closeSocketQuietly();
     this.probeHealth();
 
     this.callbacks.onStatusChange('CONNECTING', this.wsUrl);
@@ -99,6 +132,7 @@ export class RealtimeWsClient {
 
     sock.onopen = () => {
       if (this.ws !== sock) return;
+      this.reconnectAttempts = 0;
       this.callbacks.onStatusChange('NEGOTIATING', `Sending v0.2 init (${this.sessionId})`);
       const initMsg: InitMsg = {
         type: 'init',
@@ -111,7 +145,7 @@ export class RealtimeWsClient {
         num_inference_steps: 4,
         guidance_scale: 1.0,
         realtime_output_format: 'webp',
-        output_compression: 88,
+        output_compression: this.outputQuality,
         enable_3d_map: true,
       };
       sock.send(encode(initMsg));
@@ -155,24 +189,33 @@ export class RealtimeWsClient {
     sock.onclose = (ev: CloseEvent) => {
       if (this.ws !== sock) return;
       this.ws = null;
+      if (!this.manualDisconnect && ev.code !== 1000 && this.reconnectAttempts < 6) {
+        const delayMs = Math.min(8000, Math.round(1000 * Math.pow(1.6, this.reconnectAttempts)));
+        this.reconnectAttempts += 1;
+        this.callbacks.onStatusChange(
+          'RECONNECTING',
+          `code=${ev.code} · retry #${this.reconnectAttempts} in ${(delayMs / 1000).toFixed(1)}s`
+        );
+        this.clearReconnectTimer();
+        this.reconnectTimerId = window.setTimeout(() => {
+          this.reconnectTimerId = null;
+          if (!this.manualDisconnect) {
+            this.connect();
+          }
+        }, delayMs);
+        return;
+      }
       this.callbacks.onStatusChange('CLOSED', `code=${ev.code}`);
     };
   }
 
   public disconnect(notify = true): void {
-    if (this.ws) {
-      const old = this.ws;
-      this.ws = null;
-      old.onopen = null;
-      old.onmessage = null;
-      old.onerror = null;
-      old.onclose = null;
-      if (old.readyState === WebSocket.OPEN || old.readyState === WebSocket.CONNECTING) {
-        old.close(1000, 'client reconnect');
-      }
-      if (notify) {
-        this.callbacks.onStatusChange('DISCONNECTED');
-      }
+    this.manualDisconnect = true;
+    this.clearReconnectTimer();
+    const hadSocket = this.ws !== null;
+    this.closeSocketQuietly();
+    if (hadSocket && notify) {
+      this.callbacks.onStatusChange('DISCONNECTED');
     }
   }
 
