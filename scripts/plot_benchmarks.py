@@ -119,19 +119,19 @@ def generate_architecture_diagram() -> None:
     # Cloud boxes
     box(1.8, 21.0, 32.0, 9.4, "LingBot-World 2.0 (1.3B Causal-Fast)", "832x464 @ 18.1–20.4 FPS (0.834 s/chunk)\nTorchInductor + SageAttention2 + Zero-Tail VAE\n1.0 s Intro Sweep -> Explicit SE(3) Control", "#dbeafe", "#2563eb")
     box(1.8, 10.6, 17.2, 8.2, "LingBot-Map 2.0 (Option A)", "512x288 Colocated (+10.5 GB)\nBounded FOV Window (4 steps)\nhit>=2 Voxel Consensus & Risk", "#e0e7ff", "#4f46e5")
-    box(20.4, 10.6, 13.4, 8.2, "GameLoopManager", "YAML State Machine\nSoft Collision + Shield\nPulse Scan + Prompts", "#ede9fe", "#7c3aed")
-    box(1.8, 2.4, 32.0, 6.2, "ws_server.py (Async FastAPI Priority Queues)", "map_q > frame_q > game_q  |  WebP q88 / JPEG q88  |  < 1 s Hot Reset", "#ffffff", "#3b82f6")
+    box(20.4, 10.6, 13.4, 8.2, "GameLoopManager", "YAML State Machine\nPolar Free-Space Beacons\nSoft Collision + Prompts", "#ede9fe", "#7c3aed")
+    box(1.8, 2.4, 32.0, 6.2, "ws_server.py (Async FastAPI Priority Queues)", "map_q > frame_q(20) > game_q · WebP q76 (No Deflate) · 1 Hz Ping", "#ffffff", "#3b82f6")
 
     # Network boxes
     box(39.0, 16.8, 12.0, 10.2, "Cloudflare Tunnel", "wss://colab.diokong.com\n6.2–14.8 Mbps\n(17.8x vs SSH)\nMsgPack v0.2", "#fef9c3", "#ca8a04")
-    box(39.0, 6.6, 12.0, 7.2, "Control Uplink", "se3_pose (4 latents)\ncomposite_input\nreset / init", "#fffbeb", "#d97706")
+    box(39.0, 6.6, 12.0, 7.2, "Control Uplink", "se3_pose (4 latents)\ncomposite_input\nping / reset / init", "#fffbeb", "#d97706")
 
     # Edge boxes
-    box(56.2, 22.0, 19.6, 8.4, "AsyncFramePacer & CameraSE3", "Epoch-Safe Ring Buffer (cap=4)\n45 deg/s Clamp + Decay Backlog\nDeltaR = R_ack^T * R_local", "#dcfce7", "#16a34a")
-    box(77.4, 22.0, 20.8, 8.4, "Pass 0: Offscreen 3D Radar", "B = diag(1,-1,-1) OpenCV->GL\n256x256 WebGLRenderTarget\nCircular Point-Sprite GLSL", "#ecfeff", "#0891b2")
-    box(56.2, 11.4, 19.6, 8.4, "Pass 1: Neural BG + Post-FX", "Per-Fragment Homography\nH = K * DeltaR * K^-1\n5-Tap AMD CAS + Scan Ring", "#ffffff", "#0284c7")
+    box(56.2, 22.0, 19.6, 8.4, "AsyncFramePacer & CameraSE3", "16-Frame Chunk Pacer (cap=18)\n24 deg/s SO(3) + Relative Delta\nDeltaR = R_ack^T * R_local", "#dcfce7", "#16a34a")
+    box(77.4, 22.0, 20.8, 8.4, "Pass 0: Offscreen 3D Radar", "B = diag(1,-1,-1) OpenCV->GL\n368x256 Heading-Up RT\n112-deg LIDAR Fan + Beacons", "#ecfeff", "#0891b2")
+    box(56.2, 11.4, 19.6, 8.4, "Pass 1: Neural BG + Post-FX", "Per-Fragment Homography\nH = K * DeltaR * K^-1\n5-Tap CAS + Beacon Lock Glow", "#ffffff", "#0284c7")
     box(77.4, 11.4, 20.8, 8.4, "Pass 2: TF2 PBR Cockpit", "clearDepth() Camera-Local GLB\n16x9 Light Coupling + IBL\n2-Timescale Stick/Chassis Lag", "#ffffff", "#0f766e")
-    box(56.2, 2.4, 42.0, 7.0, "Pass 3: Tactical HUD & Live Input OSD (Non-Blocking 60 Hz DOM)", "Top Yaw Compass · 10-Seg Titan Shield · Beacons · [H] Engineering Drawer\nMandatory Live Keyboard/Mouse Input OSD · 5-Level Cycles Deployment Modal", "#f8fafc", "#475569")
+    box(56.2, 2.4, 42.0, 7.0, "Pass 3: Tactical HUD & Live Input OSD (Non-Blocking 60 Hz DOM)", "Top Beacon Compass · 10-Seg Titan Shield · [H] Link RTT / E2E / Gap\nMandatory Live Keyboard/Mouse Input OSD · 11-Sector Deployment Modal", "#f8fafc", "#475569")
 
     # Arrows with clean non-overlapping pill badges
     arrow(10.4, 21.0, 10.4, 18.8, "KF", "#4f46e5", dx=2.2)

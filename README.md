@@ -1,44 +1,79 @@
-# CSC4140 Final Project — Real-Time Interactive Generative Game with LingBot-World 2.0 (1.3B)
+# Titan Neural Recon — CSC4140 Real-Time Interactive Generative Game
 
-A closed-loop, real-time interactive generative game powered by **`robbyant/lingbot-world-v2-1.3b-causal-fast`**, combining a **18–20 FPS cloud neural world engine** (`832×464`, Pathway A+B hybrid) and **streaming 3D point-cloud reconstruction (`LingBot-Map 2.0`)** with a **60 FPS local WebGL2/Three.js hybrid CG frontend** decoupled via [`docs/protocol.md`](docs/protocol.md) (v0.2).
+A playable, closed-loop real-time interactive generative game powered by **`robbyant/lingbot-world-v2-1.3b-causal-fast`** and **`LingBot-Map 2.0`**, combining an **18–20 FPS cloud neural world engine** (`832×464`, Hybrid Pathway A+B) and **bounded-FOV streaming 3D reconstruction** with a **60+ FPS local WebGL2 + Three.js hybrid CG frontend** decoupled via [`docs/protocol.md`](docs/protocol.md) (v0.2).
 
-> **Design Philosophy**: Project docs specify high-level architectural direction, measured physical boundaries, and wire contracts ([`docs/guidance/05_ARCHITECTURE_DECISION_RECORD.md`](docs/guidance/05_ARCHITECTURE_DECISION_RECORD.md)) without prescribing concrete gameplay rules or specific frontend CG algorithm implementations—those remain open for each module owner to decide.
+- **Technical Report (6-page SIGGRAPH PDF)**: [`docs/report/main.pdf`](docs/report/main.pdf) ([LaTeX source](docs/report/main.tex))
+- **Mandatory AI Disclosure Log**: [`AI_Usage_Log.md`](AI_Usage_Log.md)
+- **Measured Hardware Benchmarks & Ablations**: [`benchmarks/`](benchmarks/README.md)
 
 ---
 
-## Architecture Overview
+## Key Features & Architecture
 
 - **Cloud Inference & 3D Perception (`server/`, Google Colab G4 — RTX PRO 6000 96 GB)**:
-  - `kaarelkaarelson/lingbot-world-v2-realtime` (`sm_120`, FP8 DiT + SageAttention 2.2 + FP16 Chunked VAE, measured `18.36–20.29 FPS` at `832×464`) with strict `16:9` `first_frame` validation, `1.0 s` deterministic intro calibration sweep, per-latent `pose_c2w` / `ack_event_id`, and idle GPU pause
-  - Co-located streaming 3D reconstruction (`LingBot-Map 2.0`, `~97 ms/frame`) serving as the system's sole explicit 3D world coordinate frame (3-tier `persistent` gating, vectorized multi-frame voxel-voted point cloud, scale-aligned `pose_map_c2w`, world-vertical floor-excluding hybrid collision risk, exploration coverage)
-  - Optional lightweight VLM/CLIP referee + dynamic event prompt director
-  - WebSocket + MessagePack streaming server (dedicated non-evictable `map_update` queue, `error` feedback) exposed via **Cloudflare Named Tunnel** (`wss://colab.diokong.com/v1/realtime_video/generate`)
-- **Local 60 FPS CG Frontend (`client/`, WebGL2 + Three.js + Vite + TypeScript)**:
-  - Asynchronous producer–consumer ring buffer & frame pacer (native `16–20 FPS` neural texture on a 2-triangle full-screen quad, never blocking the 60 Hz render loop)
-  - Camera-space 3D rasterized foreground & custom GLSL shaders (reference directions: first-person cockpit/diegetic rig, global frame light/color coupling, 2D homography latency masking, lightweight GLSL spatial upscaling such as AMD CAS — exact algorithms chosen by Member B)
-  - Dedicated 3D point-cloud viewport consuming `LingBot-Map 2.0` + mandatory real-time telemetry HUD
+  - `kaarelkaarelson/lingbot-world-v2-realtime` (`sm_120`, FP8 DiT + SageAttention 2.2 + FP16 Chunked VAE + zero-tail causal VAE fastpath, measured `18.19–20.38 FPS` at `832×464`), deterministic `1.0 s` intro calibration sweep, Lie-algebra $SO(3)$ smoothing + relative $SE(3)$ pose deltas (`24°/s`), and `<1 s` hot reset.
+  - Co-located **`LingBot-Map 2.0` Option A Bounded-FOV 3D Reconstruction** (`512×288`, `847–862 ms` steady-state updates, multi-view voxel consensus `hit >= 2`, torso-band collision risk).
+  - Config-driven **`GameLoopManager`** (`server/game_loop.py`) with polar free-space visibility-horizon 3D Recon Beacons ($d_{\text{cand}} \le 0.68\,R_{\text{free}}(\theta)$), soft-collision Titan shield damage, dynamic `stage_prompts` world evolution, and Mission Complete / Hull Failure closure.
+  - WAN-hardened WebSocket + MessagePack server (`server/ws_server.py`: priority queues `map_q > frame_q(20) > game_q`, `compression=None`, `write_limit=1 MiB`, `1 Hz` WS `ping`/`pong` Link RTT telemetry) over **Cloudflare Named Tunnel** (`wss://colab.diokong.com/v1/realtime_video/generate`).
+
+- **Local 60+ FPS Hybrid CG Frontend (`client/`, WebGL2 + Three.js + Vite + TypeScript)**:
+  - **Chunk-Aware 16-Frame Adaptive Pacer** (`AsyncFramePacer(16, 18)`) with epoch-safe `createImageBitmap` decoding and auto-reconnect.
+  - **Pass 0 (3D LIDAR Radar)**: OpenCV $\to$ OpenGL transform $B = \mathrm{diag}(1,-1,-1)$, Heading-Up `368×256` offscreen render target projected onto a frameless **112° *Titanfall 2* holographic LIDAR fan shader** with live 3D beacons and sonar pulse waves.
+  - **Pass 1 (Neural BG + Post-FX)**: Per-fragment rotational Homography ($H = K\Delta R K^{-1}$, anchored to `framePoseC2W`, `±10°/±7°`), 5-tap **AMD FidelityFX CAS** (`ON / SPLIT / OFF`), sonar ring, and beacon proximity lock-on glow.
+  - **Pass 2 (Camera-Space PBR Cockpit)**: Depth-isolated Draco-compressed *Titanfall 2* Vanguard (BT-7274) and IMC Cold-Steel Titan `.glb` cockpits (`16,093` tris, 2K PBR, weathered HOTAS), real-time **`16×9` background light coupling + PMREM IBL**, two-timescale stick/chassis hydraulic lag, and collision crimson interior bounce.
+  - **Pass 3 (Diegetic Visor HUD & Mandatory Input OSD)**: Top beacon yaw compass, 10-segment shield bar, live keyboard/mouse Input OSD, 11-sector Deployment Modal (6 calibrated *Titanfall 2* captures + 5 Blender Cycles metric-depth sectors), and `[H]` engineering telemetry drawer (Render/Neural FPS, Chunk ms, Buffer depth, orthogonal Link RTT vs. Stream E2E Ack, Frame Gap, Bandwidth/Drops).
 
 ---
 
 ## Quick Start
 
-### 1. Local Setup (All Team Members)
-See [`docs/guidance/03_TEAM_DEV_SETUP.md`](docs/guidance/03_TEAM_DEV_SETUP.md):
+### 1. Local Environment Setup (Python + Node.js)
 ```bash
-# Create workspace Python 3.12 virtual environment at ./.venv
-python3.12 -m venv .venv        # or: conda create -p ./.venv python=3.12 -y
-source .venv/bin/activate
-pip install -r requirements-local.txt
+# Python 3.12 workspace venv (used by offline mock server, validator, and pytest)
+python3.12 -m venv .venv
+./.venv/bin/pip install -r requirements-local.txt
+
+# WebGL2 + Three.js + Vite + TypeScript frontend (Node >= 20)
+cd client && npm install && cd ..
 ```
 
-### 2. Offline Development with Mock Server (0 Cloud GPU Cost)
+### 2. Offline Play / TA Local Evaluation (0 Cloud GPU Required)
+Start the protocol-complete local mock server in Terminal 1:
 ```bash
 ./.venv/bin/python scripts/mock_server.py --port 30000 --fps 16
 ```
-Connect any client to `ws://127.0.0.1:30000/v1/realtime_video/generate` (offline Mock) or `wss://colab.diokong.com/v1/realtime_video/generate` (live Colab G4 when active) following [`docs/protocol.md`](docs/protocol.md) (v0.2).
+Start the 60 FPS WebGL2 frontend in Terminal 2:
+```bash
+cd client && npm run dev
+```
+Open **`http://localhost:5173/`** in Chrome/Edge (connects automatically to `ws://127.0.0.1:30000/v1/realtime_video/generate`, or pass `?ws=wss://colab.diokong.com/v1/realtime_video/generate` when the live cloud GPU node is online).
 
-### 3. Cloud GPU Deployment (Wenhao Only)
-See [`docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md`](docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md) and [`docs/wenhao/02_COMPUTE_ACCESSIBILITY_TESTS.md`](docs/wenhao/02_COMPUTE_ACCESSIBILITY_TESTS.md).
+### 3. Live Cloud GPU Deployment (Google Colab G4 — RTX PRO 6000 96 GB)
+- Notebook launcher (recommended): [`scripts/colab/csc4140_g4_server.ipynb`](scripts/colab/csc4140_g4_server.ipynb)
+- Detailed setup & weight download instructions (no multi-GB weights committed to Git): [`docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md`](docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md)
+
+### 4. Automated Verification Suite
+```bash
+./.venv/bin/pytest                                  # 67 backend/protocol/recon/gameplay tests
+./.venv/bin/python scripts/validate_first_frame.py assets/first_frames/*.yaml  # 11/11 calibrated 16:9 sector bundles
+cd client && npm test && npm run build              # 9 Vitest CG math tests + TypeScript/Vite build
+```
+
+---
+
+## Controls
+
+| Input | Action |
+| :--- | :--- |
+| `W / A / S / D` + `Shift` | Move / Sprint (`Q / E` vertical elevation) |
+| Mouse (Click to lock) | Camera look ($SE(3)$ yaw/pitch, `24°/s` stability envelope) |
+| `SPACE` | Sonar pulse scan & capture in-range 3D Recon Beacon |
+| `R` / `Shift + R` | Hot-reset into 11-Sector Deployment Modal / Instant `<1 s` in-place reset |
+| `G` | Open Sector & Chassis Deployment Modal |
+| `T` | Switch Titan cockpit (`BT-7274 Vanguard` / `IMC Cold-Steel`) |
+| `L` | Cycle lighting coupling ablation (`HYBRID / COUPLED / BUILTIN`) |
+| `V` / `C` | Cycle 5-tap AMD FidelityFX CAS (`ON / SPLIT / OFF`) |
+| `H` | Toggle Engineering Telemetry Drawer (`FPS`, `Chunk ms`, `Link RTT`, `Stream E2E`, `Buf`) |
 
 ---
 
@@ -46,20 +81,18 @@ See [`docs/wenhao/01_COLAB_ENVIRONMENT_SETUP.md`](docs/wenhao/01_COLAB_ENVIRONME
 
 | Path | Description |
 | :--- | :--- |
-| `AGENTS.md` | Shared AI Agent & team engineering guardrails |
-| `AI_Usage_Log.md` | Mandatory course disclosure log for AI tools, prompts, and manual bug fixes |
-| `docs/guidance/` | General team & agent guides (walkthrough, schedule, local dev setup) |
-| `docs/protocol.md` | Client–server WebSocket + MessagePack wire contract |
-| `docs/<member>/` | Per-member workspace notes (`wenhao/`, `member_b/`, `member_c/`) |
-| `docs/report/` | 4–6 page SIGGRAPH-style technical report workspace |
-| `server/` | Cloud world-model inference, 3D reconstruction, and VLM judge backend |
-| `client/` | 60 FPS CG frontend, $SE(3)$ camera kinematics, GLSL shaders, and HUD |
-| `scripts/` | Local `mock_server.py`, SSH tunnel helper, and Colab automation scripts |
-| `assets/first_frames/` | Custom strict `16:9` (`832×464` recommended) level seed images and initial prompt definitions |
-| `benchmarks/` | Raw measured latency, FPS, VRAM, and ablation logs |
-| `tests/` | Unit & protocol smoke tests (`./.venv/bin/pytest`) |
+| `server/` | Cloud `LingBot-World 2.0` runner, `LingBot-Map 2.0` Option A 3D recon, `GameLoopManager`, and `ws_server.py` |
+| `client/` | 60+ FPS WebGL2/Three.js 4-pass CG frontend (`camera_se3`, `ring_buffer`, `background_pass`, `foreground_pass`, `radar_pass`, `light_sampler`, `hud`) |
+| `assets/first_frames/` | 11 calibrated `832×464` (`hFOV=90°`) first-frame sector bundles (6 *Titanfall 2* + 5 Blender Cycles with `float16` metric Z-depth) |
+| `benchmarks/` | Raw measured Colab G4 throughput, latency, VRAM, Option A validation, and A/B ablation logs |
+| `docs/report/` | 6-page SIGGRAPH technical report (`main.tex`, `main.pdf`, figures) |
+| `docs/protocol.md` | Client–server WebSocket + MessagePack wire contract (v0.2) |
+| `scripts/` | Offline `mock_server.py`, `validate_first_frame.py`, `plot_benchmarks.py`, and Colab deployment scripts |
+| `tests/` | Automated Python unit & integration tests (`pytest`) |
+| `AI_Usage_Log.md` | Transparent disclosure of AI coding assistants, asset pipelines, and manual engineering fixes |
 
 ---
 
 ## License & Attribution
-- Upstream model `robbyant/lingbot-world-v2-1.3b-causal-fast` and `kaarelkaarelson/lingbot-world-v2-realtime` are licensed under **CC BY-NC-SA 4.0** (non-commercial academic/research use only).
+- Upstream models `robbyant/lingbot-world-v2-1.3b-causal-fast`, `kaarelkaarelson/lingbot-world-v2-realtime`, and `LingBot-Map 2.0` are used strictly for non-commercial academic research under **CC BY-NC-SA 4.0**.
+- Titan cockpit base geometry and retail PBR textures derive from Respawn Entertainment's *Titanfall 2* strictly for non-commercial coursework research (see [`client/public/models/ATTRIBUTION.md`](client/public/models/ATTRIBUTION.md)); Blender environment materials and HDRIs are CC0 from Poly Haven.
